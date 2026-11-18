@@ -23,6 +23,7 @@ import {
   testOnelinkCatalog,
   uploadImageAsset,
 } from './api.js';
+import { createAudioWorkspace } from './audio.js';
 
 const NON_TERMINAL_JOB_STATUSES = new Set(['accepted', 'submitted', 'processing', 'materializing']);
 const NON_TERMINAL_STATUS_ORDER = {
@@ -147,6 +148,40 @@ function collectDomElements() {
 }
 
 const el = collectDomElements();
+const audioWorkspace = typeof document === 'undefined' ? null : createAudioWorkspace({
+  onConfigure: () => el.openProviderModalBtn.click(),
+  onLogin: () => {
+    el.authEmailInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.authEmailInput.focus({ preventScroll: true });
+  },
+});
+
+function syncAudioContext() {
+  const providerSummary = document.getElementById('audioProviderSummary');
+  providerSummary.textContent = !state.me ? '登录后可在音色库选择模型。'
+    : state.provider?.hasKey ? 'OneLink Key 已配置。音色模型可在右侧选择，音色需手动刷新。'
+      : '尚未配置 OneLink Key。保存并测试 Key 后，可在右侧选择音色模型。';
+  audioWorkspace?.setContext({
+    userId: state.me?.userId,
+    mode: state.config?.mode,
+    providerRevision: state.provider?.revision,
+    catalogVersion: state.provider?.catalog?.version,
+  });
+}
+
+function setWorkspace(name) {
+  const audio = name === 'audio';
+  document.body.dataset.workspace = name;
+  document.getElementById('chatWorkspace').classList.toggle('hidden', audio);
+  document.getElementById('audioWorkspace').classList.toggle('hidden', !audio);
+  for (const [id, selected] of [['openAudioBtn', audio], ['openChatBtn', !audio]]) {
+    const button = document.getElementById(id);
+    button.classList.toggle('active', selected);
+    if (selected) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  audioWorkspace?.activate(audio);
+}
 
 function safeHref(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return null;
@@ -167,13 +202,10 @@ function makeRequestId() {
 }
 
 function showNotice(message, level = 'info') {
-  if (!message) {
-    el.globalNotice.className = 'notice hidden';
-    el.globalNotice.textContent = '';
-    return;
+  for (const notice of [el.globalNotice, document.getElementById('audioGlobalNotice')]) {
+    notice.textContent = message || '';
+    notice.className = message ? `notice notice-${level}` : 'notice hidden';
   }
-  el.globalNotice.textContent = message;
-  el.globalNotice.className = `notice notice-${level}`;
 }
 
 function formatApiError(err, fallback) {
@@ -1348,6 +1380,7 @@ async function refreshProviderAndModels() {
     state.provider = null;
     state.models = [];
     renderModels();
+    syncAudioContext();
     return;
   }
   try {
@@ -1362,6 +1395,7 @@ async function refreshProviderAndModels() {
     state.models = [];
   }
   renderModels();
+  syncAudioContext();
 }
 
 async function refreshConversations(autoSelectFirst = true) {
@@ -1432,7 +1466,14 @@ function renderProviderModalSummary() {
 }
 
 function bindEvents() {
+  document.getElementById('openAudioBtn').addEventListener('click', () => { window.location.hash = 'audio'; });
+  document.getElementById('openChatBtn').addEventListener('click', () => { window.location.hash = 'chat'; });
+  window.addEventListener('hashchange', () => setWorkspace(window.location.hash === '#chat' ? 'chat' : 'audio'));
+  setWorkspace(window.location.hash === '#chat' ? 'chat' : 'audio');
   const switchMode = async (mode, message) => {
+    audioWorkspace?.reset();
+    el.modeSandboxBtn.disabled = true;
+    el.modeDevBtn.disabled = true;
     try {
       state.config = await setDemoMode(mode);
       closeConversationResources();
@@ -1442,6 +1483,10 @@ function bindEvents() {
       showNotice(message, 'info');
     } catch (err) {
       showNotice(`切换环境失败：${formatApiError(err, '未知错误')}`, 'error');
+      syncAudioContext();
+    } finally {
+      el.modeSandboxBtn.disabled = false;
+      el.modeDevBtn.disabled = false;
     }
   };
 
@@ -1511,6 +1556,7 @@ function bindEvents() {
   });
 
   el.signOutBtn.addEventListener('click', async () => {
+    audioWorkspace?.reset();
     try {
       await signOut();
     } catch {}
@@ -1751,6 +1797,7 @@ function bindEvents() {
       renderProviderModalSummary();
       el.providerModalFeedback.textContent = 'Key 已加密保存；请点击「测试并发现目录」刷新可用模型。';
       el.providerModalFeedback.className = 'small';
+      await refreshProviderAndModels();
     } catch (err) {
       el.providerModalFeedback.textContent = `保存失败：${formatApiError(err, '未知错误')}`;
       el.providerModalFeedback.className = 'error-text';

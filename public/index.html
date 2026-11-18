@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mio 对话与 AI 生图工作台</title>
+    <title>Mio 创作工作台 · 音频与对话</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -13,9 +13,18 @@
           <div class="brand-mark" aria-hidden="true">M</div>
           <div>
             <h1 class="brand-title">Mio Demo</h1>
-            <p class="brand-subtitle">多轮对话 · 视觉理解 · 图片生成</p>
+            <p class="brand-subtitle">对话、图像与声音的创作空间</p>
           </div>
         </header>
+
+        <nav class="workspace-nav" aria-label="创作模块">
+          <button id="openAudioBtn" class="workspace-nav-btn active" type="button" aria-current="page">
+            <span aria-hidden="true">♫</span> 音频工作台 <span class="nav-label">音色库</span>
+          </button>
+          <button id="openChatBtn" class="workspace-nav-btn" type="button">
+            <span aria-hidden="true">✧</span> 对话与生图
+          </button>
+        </nav>
 
         <!-- Backend Switcher -->
         <section class="panel" aria-labelledby="panel-backend-title">
@@ -105,7 +114,8 @@
 
           <div id="providerEmptyHint" class="muted small">登录后加载当前用户的动态模型目录。</div>
 
-          <div id="providerLoadedBox" class="stack hidden">
+          <p id="audioProviderSummary" class="muted small" data-audio-only>登录后可在音色库选择模型。</p>
+          <div id="providerLoadedBox" class="stack hidden" data-chat-only>
             <label class="field">
               <span class="field-label">对话模型（Chat）</span>
               <select id="chatModelSelect"></select>
@@ -123,7 +133,7 @@
         </section>
 
         <!-- Conversation List -->
-        <section class="panel panel-grow" aria-labelledby="panel-conv-title">
+        <section class="panel panel-grow" data-chat-only aria-labelledby="panel-conv-title">
           <div class="panel-head">
             <h2 id="panel-conv-title" class="panel-title">会话列表</h2>
             <button id="newConversationBtn" class="btn btn-primary btn-xs" type="button">+ 新建会话</button>
@@ -133,7 +143,7 @@
         </section>
       </aside>
 
-      <main class="workspace" aria-label="对话工作区">
+      <main id="chatWorkspace" class="workspace hidden" aria-label="对话工作区">
         <header class="workspace-header">
           <div class="workspace-meta">
             <div class="workspace-title-row">
@@ -199,7 +209,72 @@
           </form>
         </footer>
       </main>
+
+      <main id="audioWorkspace" class="audio-workspace" aria-labelledby="audioTitle">
+        <header class="audio-header">
+          <div>
+            <p class="eyebrow">MIO AUDIO</p>
+            <h2 id="audioTitle">让创作，拥有声音。</h2>
+            <p class="muted small">发现适合故事的音色，建立你的专属声音收藏。</p>
+          </div>
+          <span class="audio-mark" aria-hidden="true">▂ ▅ ▃ ▇ ▄ ▆ ▂</span>
+        </header>
+
+        <div id="audioGlobalNotice" class="notice hidden" role="status"></div>
+        <div class="audio-content">
+          <div class="audio-capabilities" aria-label="音频功能开放状态">
+            <div class="capability active"><span class="capability-icon" aria-hidden="true">♫</span><div><strong>音色库</strong><span>发现、筛选与收藏</span></div><span class="pill pill-accent">已开放</span></div>
+            <div class="capability"><span class="capability-icon" aria-hidden="true">≋</span><div><strong>文字配音</strong><span>等待后端生成能力接入</span></div><span class="pill pill-muted">暂未开放</span></div>
+            <div class="capability"><span class="capability-icon" aria-hidden="true">◎</span><div><strong>声音复刻</strong><span>等待后端复刻能力接入</span></div><span class="pill pill-muted">暂未开放</span></div>
+          </div>
+
+          <section class="audio-library" aria-labelledby="voiceLibraryTitle">
+            <div class="library-heading">
+              <div><h3 id="voiceLibraryTitle">音色库 <span id="audioVoiceCount" class="muted small"></span></h3><p class="muted small">音色保存在当前账号下，收藏随账号保留。</p></div>
+              <button id="audioReloadBtn" class="btn btn-secondary btn-sm" type="button">↻ 重新读取</button>
+            </div>
+
+            <div id="audioLoginHint" class="audio-callout"><strong>登录，开启你的声音收藏</strong><p>在左侧登录当前环境的账号，即可查看音色与收藏。</p><button id="audioLoginBtn" type="button" class="btn btn-primary btn-sm">前往登录</button></div>
+
+            <div id="audioSignedIn" class="hidden">
+              <div class="audio-model-row">
+                <label class="field"><span class="field-label">音色目录模型</span><select id="audioModelSelect" aria-describedby="audioRefreshHint"></select></label>
+                <button id="audioRefreshBtn" class="btn btn-accent" type="button">刷新供应商音色</button>
+              </div>
+              <p id="audioRefreshHint" class="muted tiny">刷新将使用已保存的 OneLink Key 查询供应商音色；不会生成或复刻音频。</p>
+              <div id="audioModelHint" class="audio-callout hidden"><p id="audioModelHintText"></p><button id="audioConfigureBtn" type="button" class="btn btn-secondary btn-sm">配置 / 测试 Key</button></div>
+
+              <div class="audio-catalog-row" role="status"><span id="audioCatalogStatus" class="pill pill-muted">尚未读取</span><span id="audioCatalogTime" class="muted tiny"></span></div>
+              <p id="audioCatalogWarning" class="warning-text hidden"></p>
+              <p id="audioFeedback" class="audio-feedback hidden" role="status"></p>
+
+              <form id="audioFilterForm" class="audio-filters" role="search" aria-label="筛选音色">
+                <label class="field audio-search"><span class="field-label">搜索音色</span><input id="audioSearch" type="text" placeholder="输入音色名称或描述" autocomplete="off" /></label>
+                <label class="field"><span class="field-label">音色来源</span><select id="audioSource"><option value="">全部来源</option><option value="system">系统音色</option><option value="voice_cloning">复刻音色</option><option value="voice_generation">生成音色</option></select></label>
+                <label class="audio-favorite-filter"><input id="audioFavoriteOnly" type="checkbox" /> 只看收藏</label>
+                <button id="audioSearchBtn" class="btn btn-primary" type="submit">搜索</button>
+                <button id="audioClearFiltersBtn" class="btn-link small" type="button">重置</button>
+              </form>
+
+              <div id="audioLoading" class="audio-loading hidden" role="status"><span class="audio-spinner" aria-hidden="true"></span> 正在读取音色目录…</div>
+              <div id="audioError" class="audio-callout audio-error hidden" role="alert"><strong id="audioErrorTitle">音色目录暂时不可用</strong><p id="audioErrorText"></p><button id="audioRetryBtn" class="btn btn-secondary btn-sm" type="button">重试读取</button></div>
+              <div id="audioEmpty" class="audio-empty hidden"><span class="empty-wave" aria-hidden="true">∿</span><h4 id="audioEmptyTitle">你的音色库，等待第一种声音</h4><p id="audioEmptyText" class="muted small"></p></div>
+              <div id="audioVoiceGrid" class="audio-voice-grid" aria-label="音色列表"></div>
+              <div class="audio-list-footer"><span id="audioListSummary" class="muted tiny" aria-live="polite"></span><button id="audioLoadMoreBtn" class="btn btn-secondary btn-sm hidden" type="button">加载更多音色</button></div>
+            </div>
+          </section>
+          <p class="audio-scope-note">当前支持音色目录与收藏。音色试听、文字配音和声音复刻将在后端能力开放后提供。</p>
+        </div>
+      </main>
     </div>
+
+    <dialog id="audioVoiceDialog" class="modal audio-detail-modal" aria-labelledby="audioDetailTitle">
+      <div class="modal-card">
+        <div class="modal-head"><h3 id="audioDetailTitle">音色详情</h3><button id="audioCloseDetailBtn" class="btn-icon" type="button" aria-label="关闭音色详情">✕</button></div>
+        <div id="audioDetailBody" class="stack"></div>
+        <div class="audio-detail-actions"><button id="audioDetailFavoriteBtn" class="btn btn-accent" type="button">收藏音色</button><button class="btn btn-secondary" type="button" disabled>试听暂未开放</button></div>
+      </div>
+    </dialog>
 
     <!-- OneLink Provider Modal -->
     <dialog id="providerModal" class="modal" aria-labelledby="providerModalTitle">

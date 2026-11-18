@@ -234,3 +234,35 @@ export function recoverImageJob(jobId) {
     json: {},
   });
 }
+
+// Audio reads use the local directory. Only explicit refresh queries the provider.
+export function listAudioModels(options = {}) {
+  return requestJson('/api/v1/audio/models', options);
+}
+
+export function listAudioVoices(filters = {}, options = {}) {
+  const query = new URLSearchParams();
+  for (const key of ['search', 'source', 'favorite', 'limit', 'cursor']) {
+    if (filters[key] !== undefined && filters[key] !== null && filters[key] !== '') {
+      query.set(key, String(filters[key]));
+    }
+  }
+  const suffix = query.size ? `?${query}` : '';
+  return requestJson(`/api/v1/audio/voices${suffix}`, options);
+}
+
+export function refreshAudioVoices(modelRef, options = {}) {
+  return requestJson('/api/v1/audio/voices/refresh', {
+    ...options, method: 'POST', json: { modelRef },
+  });
+}
+
+export function getAudioVoice(voiceRef, options = {}) {
+  return requestJson(`/api/v1/audio/voices/${encodeURIComponent(voiceRef)}`, options);
+}
+
+export function setAudioVoiceFavorite(voiceRef, favorite, options = {}) {
+  return requestJson(`/api/v1/audio/voices/${encodeURIComponent(voiceRef)}`, {
+    ...options, method: 'PATCH', json: { favorite },
+  });
+}

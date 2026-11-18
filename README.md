@@ -48,3 +48,29 @@ npm run start:proxy
 cd /Volumes/ssd/gs_projects/p-mio/mio-demo-web
 npm test
 ```
+
+## 音频工作台
+
+打开 `http://127.0.0.1:4320/#audio`（默认页面），可通过侧栏切回 `#chat` 对话与生图。
+
+当前依据后端 `../mio/docs/apis/audio.md` 接入以下能力：
+
+- `GET /api/v1/audio/models`：加载本人可用音色目录模型。
+- `GET /api/v1/audio/voices`：读取本地目录，支持搜索、来源、收藏筛选与游标分页。
+- `POST /api/v1/audio/voices/refresh`：用户显式点击后，使用所选 `modelRef` 查询供应商音色。
+- `GET /api/v1/audio/voices/{voiceRef}`：读取详情。
+- `PATCH /api/v1/audio/voices/{voiceRef}`：显式设置收藏状态。
+
+读取、搜索、查看详情不会触发供应商刷新。页面展示刷新时间、过期目录、错误代码与请求 ID；切换环境、账号、Key 或模型目录版本时清空音色状态并取消旧请求。供应商未提供的语言等信息保留未知值。当前后端没有配音、复刻执行或试听能力，对应功能显示「暂未开放」。
+
+本机缺少 `../mio-apifox` 时，请使用 `npm run start:proxy -- --mode dev` 连接已经就绪的 Dev 服务。需登录本人账号，保存并测试 OneLink Key，且后端已迁移 providers 音色表并为目录模型导入启用 `audio.voices.list` 适配。前端不会自行制造或启用模型。
+
+音频接口与同源代理回归使用独立本地 fixture，无需 Sandbox、供应商 Key 或数据库：
+
+```sh
+npm run test:audio
+```
+
+原 `npm test` 仍运行 Sandbox 聊天生图端到端套件，需要相邻 `mio-apifox`、样例文件与测试数据库。
+
+本次走查结果与验证边界见 [音频接入记录](docs/audio-integration.md)。
