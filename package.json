@@ -7,6 +7,6 @@
   "scripts": {
     "start": "node ./server.mjs --with-sandbox",
     "start:proxy": "node ./server.mjs",
-    "test": "node --test ./tests/demo-e2e.test.mjs"
+    "test": "node --test ./tests/*.test.mjs"
   }
 }

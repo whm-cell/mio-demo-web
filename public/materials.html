@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Mio 素材库验收台</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/materials.css" />
+</head>
+<body class="materials-page">
+  <header class="materials-header">
+    <div><a class="back-link" href="/">← 对话工作台</a><h1>Mio 素材库验收台</h1><p class="muted small">独立后端验收页 · AIGC / 真人素材管理</p></div>
+    <div class="environment-box"><label class="field"><span class="field-label">当前后端</span><select id="mode"><option value="sandbox">Sandbox（模拟）</option><option value="dev">Dev（真实平台）</option></select></label><span id="health" class="tiny muted">正在连接…</span></div>
+  </header>
+  <main class="materials-layout">
+    <aside class="materials-sidebar stack">
+      <section class="panel" aria-labelledby="auth-heading">
+        <div class="panel-head"><h2 id="auth-heading" class="panel-title">账号会话</h2><button id="check-session" class="btn-link small" type="button">刷新</button></div>
+        <p id="identity" class="small muted">正在检查登录…</p>
+        <form id="login-form" class="stack hidden">
+          <label class="field"><span class="field-label">邮箱</span><input id="email" type="email" autocomplete="username" required /></label>
+          <label class="field"><span class="field-label">密码</span><input id="password" type="password" autocomplete="current-password" required /></label>
+          <button class="btn btn-primary" type="submit">登录</button>
+          <p class="tiny muted">注册或微信登录可先在<a href="/">对话工作台</a>完成，同源会话自动复用。</p>
+        </form>
+        <button id="logout" class="btn btn-secondary hidden" type="button">退出登录</button>
+      </section>
+      <section class="panel" aria-labelledby="group-list-heading">
+        <div class="panel-head"><h2 id="group-list-heading" class="panel-title">本人的素材组</h2><button id="reload-groups" class="btn-link small" type="button">刷新列表</button></div>
+        <label class="field"><span class="field-label">分组类型</span><select id="group-type"><option value="aigc">AIGC</option><option value="real">真人</option></select></label>
+        <form id="create-group-form" class="stack">
+          <label class="field"><span class="field-label">新 AIGC 组名称</span><input id="new-group-name" type="text" maxlength="100" required placeholder="例如：产品参考图" /></label>
+          <button class="btn btn-primary" type="submit">新建 AIGC 组</button>
+        </form>
+        <p id="groups-hint" class="small muted">登录后查看本地登记的素材组。</p>
+        <div id="groups" class="stack"></div>
+        <button id="more-groups" class="btn btn-secondary hidden" type="button">加载下一页</button>
+      </section>
+      <section class="panel" aria-labelledby="operations-heading"><h2 id="operations-heading" class="panel-title">本页操作记录</h2><p class="tiny muted">结果未知时保留原操作，不自动重复创建。</p><div id="operations" class="stack"><p class="small muted">暂无操作。</p></div></section>
+    </aside>
+    <section class="materials-content stack" aria-label="素材组详情">
+      <p id="notice" class="material-notice hidden" role="status" aria-live="polite"></p>
+      <section id="empty-selection" class="panel empty-selection"><h2>选择一个素材组</h2><p class="muted">列表读取本地记录。进入组后，可显式同步远端素材，或上传一张图片进行登记。</p><p class="small muted">真人认证入口将在后端认证单元就绪后接入。本页不会把 AIGC 建组视为真人认证。</p></section>
+      <div id="group-detail" class="stack hidden">
+        <section class="panel">
+          <div class="panel-head"><div><h2 id="group-name" class="detail-title"></h2><p id="group-id" class="mono tiny muted"></p></div><span id="group-state" class="pill pill-muted"></span></div>
+          <p id="group-summary" class="small muted"></p>
+          <form id="rename-form" class="inline-form"><label class="field"><span class="field-label">组名称</span><input id="rename-name" type="text" maxlength="100" required /></label><button class="btn btn-secondary" type="submit">保存到远端</button></form>
+          <div class="row-actions"><button id="sync-group" class="btn btn-secondary" type="button">同步首批素材</button><button id="sync-next" class="btn btn-secondary hidden" type="button">同步下一批</button><button id="remove-group" class="btn btn-danger" type="button">移除空组…</button></div>
+          <p id="sync-summary" class="small muted">每次只同步一批，不自动扫描其他组。</p>
+        </section>
+        <section class="panel" aria-labelledby="upload-heading">
+          <h2 id="upload-heading" class="panel-title">图片直传与素材登记</h2>
+          <p class="small muted">JPEG / PNG / WEBP，≤20 MiB；宽高 300–6000，宽高比 0.4–2.5。后端按真实内容校验。</p>
+          <form id="upload-form" class="stack"><label class="field"><span class="field-label">选择原图</span><input id="image-file" type="file" accept="image/jpeg,image/png,image/webp" required /></label><button class="btn btn-primary" type="submit">直传 COS 并确认原件</button></form>
+          <ol id="upload-stages" class="upload-stages"><li data-stage="permission">申请上传权限</li><li data-stage="uploading">浏览器直传 COS</li><li data-stage="completing">complete 确认文件</li><li data-stage="ready">原件 ready</li><li data-stage="registering">登记远程素材</li><li data-stage="reviewing">审核状态</li></ol>
+          <progress id="upload-progress" max="100" value="0" class="hidden" aria-label="COS 上传进度"></progress>
+          <p id="upload-status" class="small muted">文件直接从浏览器传到 COS，失败时不会改走应用中继。</p>
+          <form id="register-form" class="inline-form"><label class="field"><span class="field-label">本人的 ready assetId（上传完成后自动填写）</span><input id="source-asset-id" class="mono" type="text" required placeholder="本地资产 UUID" /></label><label class="field"><span class="field-label">素材名称（可选）</span><input id="material-name" type="text" maxlength="100" /></label><button class="btn btn-primary" type="submit">提交远程登记</button></form>
+          <p class="tiny muted">COS 上传成功仅表示原件已保存。只有审核状态为 active，才可用于后续视频生成。</p>
+        </section>
+        <section class="panel" aria-labelledby="items-heading"><div class="panel-head"><h2 id="items-heading" class="panel-title">组内素材</h2><button id="reload-materials" class="btn-link small" type="button">刷新本地列表</button></div><p id="items-hint" class="small muted"></p><div id="materials" class="materials-grid"></div><button id="more-materials" class="btn btn-secondary hidden" type="button">加载下一页素材</button></section>
+      </div>
+    </section>
+  </main>
+  <dialog id="delete-dialog" class="material-dialog"><form method="dialog" class="stack"><h2>确认移除范围</h2><p id="delete-target" class="small"></p><label class="choice"><input type="radio" name="delete-scope" value="local" checked />仅从本地列表移除，远端资源保留</label><label class="choice"><input type="radio" name="delete-scope" value="upstream" />同时删除远端资源（不可逆）</label><p class="small muted">两种操作均不删除 COS 原件，也不代表撤销真人授权。非空组会被拒绝，先逐项处理素材。</p><div class="row-actions"><button class="btn btn-secondary" value="cancel">取消</button><button id="confirm-delete" class="btn btn-danger" value="confirm">确认执行</button></div></form></dialog>
+  <script type="module" src="/materials.js"></script>
+</body>
+</html>

@@ -1,0 +1,87 @@
+import http from 'node:http';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const groupId = '54204af1-5046-4323-86c0-e645184277a1';
+const materialId = '9ea54561-4fb9-4c4d-8897-53d78d23472a';
+const operationId = '76003887-d5f1-4f78-8d5e-f1b600d35d90';
+
+/** Local protocol substitute for demo UI checks. It never accesses a database or external host. */
+export async function startMaterialsFixture() {
+  const requests = [];
+  const groups = [{ groupId, name: '产品参考图', type: 'aigc', authStatus: 'not_applicable', state: 'ready', revision: 1, materialCount: 0, lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null }];
+  const items = [];
+  let loggedIn = false, refreshCount = 0;
+  const upstream = http.createServer(async (req, res) => {
+    const parts = []; for await (const chunk of req) parts.push(chunk);
+    const raw = Buffer.concat(parts).toString('utf8');
+    const body = raw ? JSON.parse(raw) : {};
+    const url = new URL(req.url, 'http://fixture.invalid');
+    requests.push({ method: req.method, pathname: url.pathname, body });
+    const send = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
+    const fail = (code, status) => send({ error: { code, message: code } }, status);
+    if (url.pathname === '/readyz') return send({ status: 'ready', instanceId: 'materials-offline-fixture' });
+    if (url.pathname === '/api/auth/sign-in/email') { loggedIn = true; res.setHeader('set-cookie', 'fixture-session=demo; HttpOnly; SameSite=Lax; Path=/'); return send({ user: { email: body.email } }); }
+    if (url.pathname === '/api/auth/sign-out') { loggedIn = false; return send({ success: true }); }
+    if (!loggedIn) return fail('UNAUTHORIZED', 401);
+    if (url.pathname === '/api/v1/me') return send({ userId: 'demo-fixture-user', sessionId: 'demo-fixture-session' });
+    if (url.pathname === '/api/v1/materials/groups') {
+      if (req.method === 'GET') return send({ items: groups.filter((value) => !url.searchParams.get('type') || value.type === url.searchParams.get('type')), nextCursor: null });
+      if (body.name === '结果未知') return send({ operation: { operationId, kind: 'create_group', state: 'unknown', errorCode: 'UPSTREAM_RESULT_UNKNOWN', pollAfterMs: 0, resultLocalId: null } }, 202);
+      const group = { ...groups[0], groupId: crypto.randomUUID(), name: body.name }; groups.push(group);
+      return send({ group, operation: { operationId: crypto.randomUUID(), kind: 'create_group', state: 'succeeded', pollAfterMs: 0, resultLocalId: group.groupId } }, 201);
+    }
+    const group = groups.find((value) => url.pathname.startsWith(`/api/v1/materials/groups/${value.groupId}`));
+    if (group) {
+      if (url.pathname.endsWith('/sync')) { group.lastSyncedAt = new Date().toISOString(); group.lastSyncStatus = 'succeeded'; return send({ group, syncedCount: items.length, nextCursor: null }); }
+      if (url.pathname.endsWith('/delete')) { if (items.some((value) => value.groupId === group.groupId)) return fail('RESOURCE_IN_USE', 409); groups.splice(groups.indexOf(group), 1); return send({ group: { ...group, state: 'deleted' } }); }
+      if (url.pathname.endsWith('/materials')) {
+        if (req.method === 'GET') return send({ items: items.filter((value) => value.groupId === group.groupId), nextCursor: null });
+        const material = { materialId, groupId: group.groupId, sourceAssetId: body.assetId, assetType: 'image', name: body.name || '参考图片', state: 'processing', revision: 1, lastSyncedAt: null, errorCode: null, pollAfterMs: 100 };
+        items.push(material); group.materialCount++;
+        return send({ material, operation: { operationId: crypto.randomUUID(), kind: 'register_material', state: 'succeeded', pollAfterMs: 0, resultLocalId: materialId } }, 201);
+      }
+      if (req.method === 'PATCH') { group.name = body.name; group.revision++; }
+      return send(group);
+    }
+    if (url.pathname.startsWith('/api/v1/materials/items/')) {
+      const item = items.find((value) => url.pathname.includes(value.materialId));
+      if (!item) return fail('MATERIAL_NOT_FOUND', 404);
+      if (url.pathname.endsWith('/delete')) { items.splice(items.indexOf(item), 1); groups.find((value) => value.groupId === item.groupId).materialCount--; return send({ material: { ...item, state: 'deleted' } }); }
+      if (url.pathname.endsWith('/refresh')) { refreshCount++; if (refreshCount >= 2) { item.state = 'active'; item.pollAfterMs = 0; } return send(item); }
+    }
+    if (url.pathname.startsWith('/api/v1/materials/operations/')) return send({ operationId, kind: 'create_group', state: 'unknown', errorCode: 'UPSTREAM_RESULT_UNKNOWN', pollAfterMs: 0, resultLocalId: null });
+    return fail('NOT_FOUND', 404);
+  });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const child = spawn(process.execPath, ['server.mjs'], { cwd: root, env: { ...process.env, DEMO_MODE: 'dev', DEMO_PORT: '0', MIO_DEV_ORIGIN: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '', stderr = '';
+  child.stderr.on('data', (value) => { stderr = (stderr + value).slice(-2000); });
+  let timer;
+  const origin = await new Promise((resolveOrigin, reject) => {
+    timer = setTimeout(() => reject(new Error(`Demo fixture startup timeout: ${stderr}`)), 10_000);
+    child.once('exit', (code) => reject(new Error(`Demo fixture exited: ${code} ${stderr}`)));
+    child.stdout.on('data', (value) => {
+      output += value;
+      let end; while ((end = output.indexOf('\n')) >= 0) {
+        const line = output.slice(0, end); output = output.slice(end + 1);
+        try { const data = JSON.parse(line); if (data.status === 'demo_ready') resolveOrigin(data.url); } catch {}
+      }
+    });
+  }).finally(() => clearTimeout(timer));
+  const close = async () => {
+    if (child.exitCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited; }
+    await new Promise((done) => upstream.close(done));
+  };
+  return { origin, requests, close };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const fixture = await startMaterialsFixture();
+  console.log(JSON.stringify({ fixture: 'materials-offline-only', url: `${fixture.origin}/materials.html` }));
+  const stop = () => { void fixture.close().then(() => process.exit(0)); };
+  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+}
