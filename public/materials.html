@@ -41,7 +41,15 @@
     </aside>
     <section class="materials-content stack" aria-label="素材组详情">
       <p id="notice" class="material-notice hidden" role="status" aria-live="polite"></p>
-      <section id="empty-selection" class="panel empty-selection"><h2>选择一个素材组</h2><p class="muted">列表读取本地记录。进入组后，可显式同步远端素材，或上传一张图片进行登记。</p><p class="small muted">真人认证入口将在后端认证单元就绪后接入。本页不会把 AIGC 建组视为真人认证。</p></section>
+      <section id="material-auth-panel" class="panel" data-material-auth aria-labelledby="material-auth-heading">
+        <div class="panel-head"><h2 id="material-auth-heading" class="panel-title">本人真人认证</h2><span id="material-auth-state" class="pill pill-muted" role="status" aria-live="polite">尚未创建认证会话</span></div>
+        <details class="auth-consent-draft" open><summary>测试授权说明 · 待本人确认的候选文案</summary><p class="small">本次将跳转第三方火山方舟页面进行本人脸部活体验证，并把认证素材组绑定到当前 Mio 账号。请仅由本人参与本次测试；本地服务不采集或保存人脸视频与生物模板。</p><p class="small">会话有效期 20 分钟。Mio 为跳转与服务端复核加密保存必要的会话链接及证明，完成或到期后清除可逆会话密文，保留必要认证结果和组映射。第三方的处理及保留政策应在其授权页核对；这里的候选说明不代替第三方政策。</p><p class="small">停止轮询、关闭页面或删除素材组均不等于撤销第三方授权。需要撤销时，应按第三方提供的实际渠道处理。本说明供本次测试审阅，不表示已完成法律或合规评审。</p></details>
+        <label class="choice"><input id="material-auth-consent" type="checkbox" />我确认由本人参与本次测试，并已阅读上述候选说明。</label>
+        <div class="row-actions"><button id="material-auth-start" class="btn btn-primary" type="button" disabled>创建本人认证二维码</button><button id="material-auth-refresh" class="btn btn-secondary" type="button" disabled>查询本地状态</button><button id="material-auth-verify" class="btn btn-secondary" type="button" disabled>复核原会话</button><button id="material-auth-pause" class="btn btn-secondary" type="button" disabled>停止本页轮询</button></div>
+        <div id="material-auth-launch" class="material-auth-launch hidden"><div id="material-auth-qr" class="material-auth-qr"></div><div class="stack"><p class="small">请本人用手机扫描二维码，按第三方页面指引完成验证。</p><a id="material-auth-open" class="small" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">在当前设备打开授权页</a><p class="tiny muted">二维码只在本地浏览器生成，不发送给第三方二维码服务；请勿转发或截图分享。</p></div></div>
+        <p id="material-auth-expiry" class="small muted">认证会话有效期 20 分钟。</p><p id="material-auth-hint" class="small muted"></p><p id="material-auth-error" class="small error-text hidden" role="status"></p><p id="material-auth-result" class="small hidden"></p>
+      </section>
+      <section id="empty-selection" class="panel empty-selection"><h2>选择一个素材组</h2><p class="muted">列表读取本地记录。进入组后，可显式同步远端素材，或上传一张图片进行登记。</p><p class="small muted">AIGC 建组与本人真人认证分别操作，不会相互替代。</p></section>
       <div id="group-detail" class="stack hidden">
         <section class="panel">
           <div class="panel-head"><div><h2 id="group-name" class="detail-title"></h2><p id="group-id" class="mono tiny muted"></p></div><span id="group-state" class="pill pill-muted"></span></div>

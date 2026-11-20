@@ -151,7 +151,7 @@ test('production static server exposes the independent material page and its mod
   try {
     const home = await fetch(fixture.origin).then((res) => res.text());
     assert.match(home, /href="\/materials.html"/);
-    for (const path of ['/materials.html', '/materials.js', '/materials-api.js', '/materials-poll.js', '/materials.css']) {
+    for (const path of ['/materials.html', '/materials.js', '/materials-api.js', '/materials-poll.js', '/materials.css', '/materials-auth.js', '/materials-auth-state.js', '/materials-auth-qr.js', '/vendor/qrcodegen.js']) {
       const response = await fetch(`${fixture.origin}${path}`);
       assert.equal(response.status, 200, path); assert.equal(response.headers.get('cache-control'), 'no-store');
       if (path.endsWith('.js')) assert.match(response.headers.get('content-type'), /javascript/);

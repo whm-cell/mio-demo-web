@@ -14,7 +14,8 @@ export async function startMaterialsFixture() {
   const requests = [];
   const groups = [{ groupId, name: '产品参考图', type: 'aigc', authStatus: 'not_applicable', state: 'ready', revision: 1, materialCount: 0, lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null }];
   const items = [];
-  let loggedIn = false, refreshCount = 0;
+  const authSessions = new Map();
+  let loggedIn = false, refreshCount = 0, authCase = 'pending';
   const upstream = http.createServer(async (req, res) => {
     const parts = []; for await (const chunk of req) parts.push(chunk);
     const raw = Buffer.concat(parts).toString('utf8');
@@ -24,10 +25,35 @@ export async function startMaterialsFixture() {
     const send = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
     const fail = (code, status) => send({ error: { code, message: code } }, status);
     if (url.pathname === '/readyz') return send({ status: 'ready', instanceId: 'materials-offline-fixture' });
+    if (url.pathname === '/api/fixture/auth-case') {
+      if (req.method === 'POST') authCase = body.state || 'pending';
+      return send({ state: authCase });
+    }
     if (url.pathname === '/api/auth/sign-in/email') { loggedIn = true; res.setHeader('set-cookie', 'fixture-session=demo; HttpOnly; SameSite=Lax; Path=/'); return send({ user: { email: body.email } }); }
     if (url.pathname === '/api/auth/sign-out') { loggedIn = false; return send({ success: true }); }
     if (!loggedIn) return fail('UNAUTHORIZED', 401);
     if (url.pathname === '/api/v1/me') return send({ userId: 'demo-fixture-user', sessionId: 'demo-fixture-session' });
+    if (url.pathname === '/api/v1/materials/auth-sessions') {
+      const previous = authSessions.get(body.requestId);
+      if (previous) return send(previous);
+      const sessionId = crypto.randomUUID();
+      const session = { sessionId, state: 'pending', expiresAt: new Date(Date.now() + 20 * 60_000).toISOString(),
+        launchUrl: `https://materials.example.test/api/v1/materials/auth-sessions/${sessionId}/launch`, pollAfterMs: 3000, errorCode: null };
+      authSessions.set(body.requestId, session);
+      return send(session, 201);
+    }
+    if (url.pathname.startsWith('/api/v1/materials/auth-sessions/')) {
+      const session = [...authSessions.values()].find((value) => url.pathname === `/api/v1/materials/auth-sessions/${value.sessionId}` || url.pathname === `/api/v1/materials/auth-sessions/${value.sessionId}/refresh`);
+      if (!session) return fail('MATERIAL_NOT_FOUND', 404);
+      session.state = authCase;
+      if (authCase === 'completed') {
+        const id = 'ece7a205-5942-4905-af69-ae7535fb6b5b';
+        session.groupId = id; session.pollAfterMs = 0; delete session.launchUrl;
+        if (!groups.some((value) => value.groupId === id)) groups.push({ ...groups[0], groupId: id, type: 'real', name: '已认证真人组', authStatus: 'verified', materialCount: 0 });
+      } else if (['expired','failed'].includes(authCase)) { session.pollAfterMs = 0; delete session.launchUrl; }
+      else if (authCase === 'unknown') { session.errorCode = 'AUTH_QUERY_LIMITED'; session.pollAfterMs = 0; }
+      return send(session);
+    }
     if (url.pathname === '/api/v1/materials/groups') {
       if (req.method === 'GET') return send({ items: groups.filter((value) => !url.searchParams.get('type') || value.type === url.searchParams.get('type')), nextCursor: null });
       if (body.name === '结果未知') return send({ operation: { operationId, kind: 'create_group', state: 'unknown', errorCode: 'UPSTREAM_RESULT_UNKNOWN', pollAfterMs: 0, resultLocalId: null } }, 202);

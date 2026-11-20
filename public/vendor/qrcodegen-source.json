@@ -1,0 +1,8 @@
+{
+  "project": "Project Nayuki QR Code generator",
+  "version": "v1.8.0",
+  "license": "MIT",
+  "source": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/v1.8.0/typescript-javascript/qrcodegen.ts",
+  "sourceSha256": "c4749095a91bf9696e3a303998b9905e467094f53041e64393e65e6d887737fd",
+  "adaptation": "Official TypeScript transpiled to ES2020 JavaScript with TypeScript 6.0.3; appended named ES module exports; algorithm unchanged."
+}

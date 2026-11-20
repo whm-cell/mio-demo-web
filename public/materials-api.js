@@ -96,6 +96,13 @@ export function createMaterialsClient({ fetcher = globalThis.fetch, putFile = pu
     refreshMaterial: (id, signal) => json(route('items', id, '/refresh'), { method: 'POST', body: {}, signal }),
     deleteResource: (kind, id, payload, signal) => json(route(kind, id, '/delete'), { method: 'POST', body: payload, signal }),
     operation: (id, signal) => json(route('operations', id), { signal }),
+    createAuthSession: (requestId, signal) => json(`${BASE}/auth-sessions`, {
+      method: 'POST', body: { requestId, source: 'materials', returnTarget: 'materials' }, signal,
+    }),
+    authSession: (id, signal) => json(route('auth-sessions', id), { signal }),
+    verifyAuthSession: (id, signal) => json(route('auth-sessions', id, '/refresh'), {
+      method: 'POST', body: {}, signal,
+    }),
     registerMaterial: (id, payload, signal) => json(route('groups', id, '/materials'), { method: 'POST', body: payload, signal }),
     async upload(file, { signal, onStage, onProgress } = {}) {
       onStage?.('permission');

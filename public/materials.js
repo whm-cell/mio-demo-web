@@ -1,5 +1,6 @@
 import { createMaterialsClient, MaterialClientError } from './materials-api.js';
 import { createResourcePoller } from './materials-poll.js';
+import { mountMaterialAuthPanel } from './materials-auth.js';
 
 const api = createMaterialsClient();
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((node) => [node.id, node]));
@@ -7,8 +8,9 @@ const state = {
   config: null, me: null, key: '', epoch: 0, controller: new AbortController(),
   contextController: null, contextVersion: 0, busy: false, closed: false,
   groups: new Map(), groupCursor: null, group: null, items: new Map(), itemCursor: null,
-  syncCursor: null, operations: new Map(), createIntent: null, registerIntent: null, deleteTarget: null, deleteIntent: null, uploadedAssetId: null,
+  syncCursor: null, operations: new Map(), createIntent: null, registerIntent: null, deleteTarget: null, deleteIntent: null, uploadedAssetId: null, authCompletedGroupId: null,
 };
+let authPanel;
 const labels = {
   ready: '就绪', creating: '创建中', deleting: '删除中', deleted: '已移除', failed: '失败',
   unknown: '结果未知，需核对', registering: '登记中', processing: '审核中', active: '可用',
@@ -44,6 +46,7 @@ function clearData() {
   state.epoch += 1;
   state.controller.abort(); state.controller = new AbortController();
   materialPoller.stopAll(); operationPoller.stopAll();
+  authPanel?.clear(); state.authCompletedGroupId = null;
   state.groups.clear(); state.items.clear(); state.operations.clear();
   state.group = null; state.groupCursor = null; state.itemCursor = null; state.syncCursor = null;
   state.createIntent = null; state.registerIntent = null; state.deleteTarget = null; state.deleteIntent = null; state.uploadedAssetId = null;
@@ -60,12 +63,13 @@ function renderIdentity() {
   el.mode.value = state.config?.mode || 'sandbox';
   const cfg = state.config;
   el.health.textContent = cfg ? `${cfg.mode === 'dev' ? '真实 Dev' : '模拟 Sandbox'} · ${cfg.health?.ready ? '后端就绪' : '后端未就绪'} · ${cfg.upstreamOrigin}` : '后端不可达';
+  authPanel?.setContext(state.key, me ? `mio.materials.auth:${cfg?.mode}:${cfg?.upstreamOrigin}:${me.userId}` : '');
   updateButtons();
 }
 function updateButtons() {
   const loggedIn = Boolean(state.me);
   for (const button of document.querySelectorAll('button')) {
-    if (button.closest('#delete-dialog')) continue;
+    if (button.closest('#delete-dialog') || button.closest('[data-material-auth]')) continue;
     const authControl = Boolean(button.closest('#login-form')) || button.id === 'check-session';
     button.disabled = state.busy || (!loggedIn && !authControl);
   }
@@ -78,6 +82,7 @@ function updateButtons() {
   }
   el['sync-group'].disabled = state.busy || !groupReady;
   el['sync-next'].disabled = state.busy || !groupReady;
+  authPanel?.setBusy(state.busy);
 }
 async function refreshContext() {
   state.contextController?.abort();
@@ -110,6 +115,8 @@ async function action(work, { needsLogin = true, checkContext = true } = {}) {
   finally {
     state.busy = false; updateButtons();
     materialPoller.setActive(!document.hidden); operationPoller.setActive(!document.hidden);
+    authPanel?.setVisible(!document.hidden);
+    if (state.authCompletedGroupId) void showAuthCompletedGroup();
   }
 }
 function node(tag, text, className = '') {
@@ -282,6 +289,15 @@ async function syncGroup(next, signal, current) {
   renderGroup(); await loadMaterials(); await loadGroups();
 }
 
+async function showAuthCompletedGroup() {
+  if (state.busy || !state.authCompletedGroupId) return;
+  const groupId = state.authCompletedGroupId; state.authCompletedGroupId = null;
+  await action(async () => { el['group-type'].value = 'real'; await loadGroups(); await selectGroup(groupId); });
+}
+authPanel = mountMaterialAuthPanel({ root: el['material-auth-panel'], api, run: action, onError: handleError,
+  onCompleted: (view) => { state.authCompletedGroupId = view.groupId; void showAuthCompletedGroup(); },
+});
+
 el['check-session'].addEventListener('click', () => void action(() => {}, { needsLogin: false }));
 el['login-form'].addEventListener('submit', (event) => {
   event.preventDefault();
@@ -382,13 +398,16 @@ el['register-form'].addEventListener('submit', (event) => {
 });
 document.addEventListener('visibilitychange', () => {
   materialPoller.setActive(false); operationPoller.setActive(false);
+  authPanel.setVisible(false);
   if (!document.hidden) void action(async () => {
     materialPoller.setActive(true); operationPoller.setActive(true);
+    authPanel.setVisible(true);
   }, { needsLogin: false });
 });
 window.addEventListener('focus', () => { if (!document.hidden) void action(() => {}, { needsLogin: false }); });
 window.addEventListener('pagehide', () => {
   state.closed = true; state.contextController?.abort(); state.controller.abort(); materialPoller.stopAll(); operationPoller.stopAll();
+  authPanel.clear(); authPanel.setVisible(false);
 });
 window.addEventListener('pageshow', (event) => {
   if (!event.persisted) return;

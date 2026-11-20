@@ -98,7 +98,7 @@ DEMO_MODE=dev npm run start:proxy
 
 ## 素材库独立验收页
 
-启动 Demo 后打开 `/materials.html`，或点击工作台侧栏的「素材库验收台」。页面复用同源登录 Cookie，支持本人的 AIGC / 真人组本地分页、AIGC 建组、同步远端重命名、显式单批同步、素材审核复核及操作查询。真人认证和视频生成入口随对应后端单元接入，本页不提供正式产品 UI。
+启动 Demo 后打开 `/materials.html`，或点击工作台侧栏的「素材库验收台」。页面复用同源登录 Cookie，支持本人的 AIGC / 真人组本地分页、AIGC 建组、同步远端重命名、显式单批同步、素材审核复核及操作查询。本人真人认证使用独立模块；视频生成仍待对应后端单元接入，本页不提供正式产品 UI。
 
 图片流程分为申请上传权限、**浏览器直接 PUT COS**、`complete` 确认 ready 原件、显式提交远程素材登记和审核。登记请求只传本地 `assetId`。素材页不会使用 `/demo-api/cos-upload` 中继，也不会在 CORS 失败后自动回退；必须在私有 COS 桶为浏览器实际访问 Demo 的精确 Origin 放行 PUT / OPTIONS 与所需请求头。既有对话页上传保持原行为。
 
@@ -115,6 +115,16 @@ node tests/materials-fixture.mjs
 ```
 
 定向客户端与轮询回归：`node --test tests/materials.test.mjs`。这些替身和浏览器页面检查不能替代真实 COS 直传、手机认证或素材生成验收。
+
+### 本人真人认证验收
+
+认证面板展示待本人审阅的测试授权说明，须单独勾选后才能主动创建会话。POST 仅发送固定 `{requestId,source:"materials",returnTarget:"materials"}`；二维码在浏览器本地生成，内容是后端给出的本系统 HTTPS `/auth-sessions/{id}/launch` 链接。页面不获取远端 H5Link、BytedToken 或客户端认证成功证明，不加载第三方二维码图片服务。二维码编码器是本地收录的 Project Nayuki QR Code generator v1.8.0，保留 MIT 声明、固定版本来源和源文件 SHA-256，见 `public/vendor/qrcodegen-source.json`；未新增 npm 依赖。
+
+会话展示 20 分钟倒计时，按服务端 `pollAfterMs` / `Retry-After` 用 GET 查询本地状态。停止轮询、隐藏或离开页面会停止本页查询，停止不代表远端撤销。「复核原会话」是独立的显式动作，仅点击时发送 `POST /auth-sessions/{id}/refresh {}` 让后端核对原认证结果，绝不由定时器调用；它不新建会话。403/429 后保留原会话和二维码，不自动重发。pending/unknown 的有效原二维码可继续使用；unknown 无二维码时需人工核对。`AUTH_QUERY_LIMITED` 同时可能表示频率或次数限制，页面不会把该码直接判成永久预算耗尽。未知创建响应的手动重试沿用原 requestId；过期/失败/完成后再次新建，需要重新勾选测试说明。仅服务端 completed 及本地 groupId 会刷新本人真人组列表，二维码同时清除。
+
+浏览器仅按后端环境和 owner 在 `sessionStorage` 保存两个本地 UUID（requestId / sessionId），不保存 launchUrl、token 或 QR 图片。重新登录或切换环境会清空旧页面，并通过当前 owner 的 GET 重新核对保留的会话。公开手机入口和回调需对应后端候选的可达 HTTPS；测试说明仍是候选，不表示法律或合规评审已经完成。真实会话、扫码和回调验收须在界面、候选和公开路由经核对后由本人明确参与，不由普通测试自动触发。
+
+认证定向回归：`node --test tests/materials-auth.test.mjs`。离线页面夹具的 `POST /api/fixture/auth-case` 接受 `{state:"pending"|"unknown"|"expired"|"completed"}` 来切换替身查询结果；该控制入口仅存在于本地测试夹具，不是 Mio API。它不联网、不采集人脸，也不能证明真实活体验证或手机回调成功。
 
 ## 运行端到端测试
 
