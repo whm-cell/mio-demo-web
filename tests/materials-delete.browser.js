@@ -37,6 +37,13 @@ async (page) => {
     await ready();
   }
 
+  async function createGroup(name) {
+    await page.locator('#new-group-name').fill(name);
+    await page.locator('#create-group-form button').click();
+    await page.locator('#group-name').filter({ hasText: name }).waitFor();
+    return page.locator('#group-id').innerText();
+  }
+
   async function openGroupDelete() {
     await page.locator('#remove-group').click();
     await dialog.waitFor();
@@ -84,10 +91,7 @@ async (page) => {
   }
 
   await login();
-  await page.locator('#new-group-name').fill('本地移除验证组');
-  await page.locator('#create-group-form button').click();
-  await page.locator('#group-name').filter({ hasText: '本地移除验证组' }).waitFor();
-  const otherGroupId = await page.locator('#group-id').innerText();
+  const otherGroupId = await createGroup('本地移除验证组');
   await groupRow('产品参考图').click();
   await page.locator('#group-name').filter({ hasText: '产品参考图' }).waitFor();
   const firstGroupId = await page.locator('#group-id').innerText();
@@ -192,10 +196,7 @@ async (page) => {
   await page.locator('#group-detail').waitFor({ state: 'hidden' });
   noDeletes(beforeQuery);
 
-  await page.locator('#new-group-name').fill('含本地素材验证组');
-  await page.locator('#create-group-form button').click();
-  await page.locator('#group-name').filter({ hasText: '含本地素材验证组' }).waitFor();
-  const finalGroupId = await page.locator('#group-id').innerText();
+  const finalGroupId = await createGroup('含本地素材验证组');
   await page.locator('#source-asset-id').fill('b7913c53-4da8-4d75-b489-0bd5daa59041');
   await page.locator('#register-form button').click();
   const item = page.locator('#materials article');
@@ -239,7 +240,43 @@ async (page) => {
   check(success.body.requestId !== failed.body.requestId, 'A new group revision requires a new request ID');
   await showNotice('远程删除已完成');
   await groupRow('更新后的验证组').waitFor({ state: 'hidden' });
+
+  for (const read of ['list', 'detail']) {
+    const name = read === 'list' ? '迟到列表验证组' : '迟到详情验证组';
+    const id = await createGroup(name);
+    await setCase('deleting');
+    await openCascade(name, 0);
+    const pending = await submit(final);
+    check(pending.result.operation.state === 'deleting' && pending.result.operation.pollAfterMs > 0, 'Start a polled deletion');
+    await showNotice('删除尚未完成');
+
+    let received;
+    let release;
+    const captured = new Promise((resolve) => { received = resolve; });
+    const hold = new Promise((resolve) => { release = resolve; });
+    const path = read === 'list' ? '/api/v1/materials/groups' : `/api/v1/materials/groups/${id}`;
+    await page.route((requestUrl) => requestUrl.pathname === path, async (route) => {
+      const response = await route.fetch();
+      received(await response.json());
+      await hold;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      const trigger = read === 'list' ? page.locator('#reload-groups') : groupRow(name);
+      await trigger.click();
+      const snapshot = await captured;
+      check(read === 'list' ? snapshot.items.some((group) => group.groupId === id) : snapshot.groupId === id, `Capture the pre-deletion ${read} response`);
+      await setCase('succeeded');
+      await groupRow(name).waitFor({ state: 'hidden' });
+      await page.locator('#group-detail').waitFor({ state: 'hidden' });
+      await showNotice('远程删除已完成');
+    } finally {
+      release();
+    }
+    await ready();
+    check(!await groupRow(name).isVisible() && !await page.locator('#group-detail').isVisible(), `A stale ${read} response must not resurrect the deleted group`);
+  }
   check(pageErrors.length === 0, `Unexpected browser errors ${pageErrors.join(', ')}`);
 
-  return { outcome: 'passed', deletePosts: deletes.length, cancellations: 'zero POST', queryOriginal: 'GET only' };
+  return { outcome: 'passed', deletePosts: deletes.length, cancellations: 'zero POST', queryOriginal: 'GET only', delayedReads: 'group list and detail' };
 }

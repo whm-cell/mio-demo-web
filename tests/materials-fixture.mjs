@@ -96,7 +96,8 @@ export async function startMaterialsFixture() {
         if (deleteCase === 'invalid-local') return send({ [isGroup ? 'group' : 'material']: resource });
         return send({ [isGroup ? 'group' : 'material']: tombstone(resource) });
       }
-      const operation = { operationId: crypto.randomUUID(), kind: isGroup ? 'delete_group_upstream' : 'delete_material_upstream', state: deleteCase, pollAfterMs: 0,
+      const operation = { operationId: crypto.randomUUID(), kind: isGroup ? 'delete_group_upstream' : 'delete_material_upstream', state: deleteCase,
+        pollAfterMs: deleteCase === 'deleting' ? 1000 : 0,
         errorCode: deleteCase === 'failed' ? 'PROVIDER_RESOURCE_FORBIDDEN' : null, resultLocalId: deleteCase === 'succeeded' ? id : null };
       deleteOperations.set(body.requestId, { operation, resource, id });
       if (operation.state === 'succeeded') tombstone(resource);
@@ -122,9 +123,9 @@ export async function startMaterialsFixture() {
     if (url.pathname.startsWith('/api/v1/materials/operations/')) {
       const pending = [...deleteOperations.values()].find((entry) => url.pathname.endsWith(`/${entry.operation.operationId}`));
       if (pending) {
-        if (pending.operation.state === 'unknown' && deleteCase === 'succeeded') {
+        if (['unknown', 'deleting'].includes(pending.operation.state) && deleteCase === 'succeeded') {
           tombstone(pending.resource);
-          pending.operation.state = 'succeeded'; pending.operation.resultLocalId = pending.id;
+          pending.operation.state = 'succeeded'; pending.operation.resultLocalId = pending.id; pending.operation.pollAfterMs = 0;
         }
         return send(pending.operation);
       }

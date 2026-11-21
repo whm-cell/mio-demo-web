@@ -9,7 +9,7 @@ const state = {
   contextController: null, contextVersion: 0, busy: false, closed: false,
   groups: new Map(), groupCursor: null, group: null, items: new Map(), itemCursor: null,
   syncCursor: null, operations: new Map(), createIntent: null, registerIntent: null, uploadedAssetId: null, authCompletedGroupId: null,
-  deleteTarget: null, deleteRequestIds: new Map(),
+  deleteTarget: null, deleteRequestIds: new Map(), confirmedDeletes: { groups: new Set(), items: new Set() },
 };
 let authPanel;
 const labels = {
@@ -52,6 +52,7 @@ function clearData() {
   materialPoller.stopAll(); operationPoller.stopAll();
   authPanel?.clear(); state.authCompletedGroupId = null;
   state.groups.clear(); state.items.clear(); state.operations.clear();
+  state.confirmedDeletes.groups.clear(); state.confirmedDeletes.items.clear();
   state.group = null; state.groupCursor = null; state.itemCursor = null; state.syncCursor = null;
   state.createIntent = null; state.registerIntent = null; state.deleteRequestIds.clear(); state.uploadedAssetId = null;
   el['source-asset-id'].value = ''; el['material-name'].value = ''; el['image-file'].value = '';
@@ -140,7 +141,9 @@ async function loadGroups(append = false) {
   if (epoch !== state.epoch) return;
   if (!Array.isArray(result.items)) throw new MaterialClientError(0, 'RESPONSE_INVALID');
   if (!append) state.groups.clear();
-  for (const group of result.items) state.groups.set(group.groupId, group);
+  for (const group of result.items) {
+    if (!state.confirmedDeletes.groups.has(group.groupId)) state.groups.set(group.groupId, group);
+  }
   state.groupCursor = result.nextCursor; renderGroups();
 }
 function renderGroups() {
@@ -158,7 +161,7 @@ async function selectGroup(id) {
   closeDeleteDialog();
   const epoch = state.epoch;
   const group = await api.group(id, state.controller.signal);
-  if (epoch !== state.epoch) return;
+  if (epoch !== state.epoch || state.confirmedDeletes.groups.has(id)) return;
   materialPoller.stopAll(); state.group = group; state.items.clear(); state.itemCursor = null; state.syncCursor = null;
   state.registerIntent = null; state.uploadedAssetId = null; el['source-asset-id'].value = ''; el['image-file'].value = ''; setStage(null);
   el['sync-summary'].textContent = '每次只同步一批，不自动扫描其他组。';
@@ -182,7 +185,10 @@ async function loadMaterials(append = false) {
   if (epoch !== state.epoch || state.group?.groupId !== id) return;
   if (!Array.isArray(result.items)) throw new MaterialClientError(0, 'RESPONSE_INVALID');
   if (!append) { state.items.clear(); materialPoller.stopAll(); }
-  for (const item of result.items) { state.items.set(item.materialId, item); watchMaterial(item); }
+  for (const item of result.items) {
+    if (state.confirmedDeletes.items.has(item.materialId)) continue;
+    state.items.set(item.materialId, item); watchMaterial(item);
+  }
   state.itemCursor = result.nextCursor; renderMaterials();
 }
 async function refreshSelectedGroup(signal, current) {
@@ -224,7 +230,8 @@ function renderMaterials() {
     const actions = node('div', '', 'row-actions');
     actions.append(button('复核审核状态', () => void action(async (signal, current) => {
       materialPoller.stop(item.materialId);
-      const value = await api.refreshMaterial(item.materialId, signal); if (!current()) return;
+      const value = await api.refreshMaterial(item.materialId, signal);
+      if (!current() || state.group?.groupId !== item.groupId || state.confirmedDeletes.items.has(item.materialId)) return;
       state.items.set(value.materialId, value); watchMaterial(value); renderMaterials();
     })), button('移除…', () => openDelete('items', item), 'btn btn-danger btn-xs'));
     card.append(actions); el.materials.append(card);
@@ -325,10 +332,12 @@ function openDelete(kind, resource) {
   dialog.showModal();
 }
 function removeDeletedResource(kind, id, scope) {
+  // A read can finish after the operation poll has confirmed deletion.
+  state.confirmedDeletes[kind].add(id);
   if (kind === 'groups') {
     state.groups.delete(id);
     if (state.group?.groupId === id) {
-      state.group = null; state.items.clear(); materialPoller.stopAll(); renderGroup();
+      closeDeleteDialog(); state.group = null; state.items.clear(); materialPoller.stopAll(); renderGroup();
     }
     renderGroups(); updateButtons();
   } else {
