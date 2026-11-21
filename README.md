@@ -104,7 +104,9 @@ DEMO_MODE=dev npm run start:proxy
 
 本地图片提示沿素材 PRD：JPEG / PNG / WEBP，≤20 MiB，宽高均为 300–6000，宽高比 0.4–2.5；后端以真实内容校验为准。COS 上传成功不代表素材审核通过。素材图片登记需要后端 Unit 2 就绪；未开放的接口会显示实际错误，不伪造成功。
 
-删除前必须选择「仅本地移除」或「同时删除远端资源」。两种操作均不删除 COS 原件、不代表撤销真人授权；非空组或在途引用由后端拒绝。建组、登记和远端删除不会自动重发，结果未知时保留原操作查询入口；同一输入的手动重试沿用当前页面的 requestId。本页最近 20 个操作 ID 按环境和用户保存在 `sessionStorage`，刷新后需显式查询服务端事实。离开/隐藏页面时停止审核轮询，账号或后端变化时清空旧上下文。
+「移除素材组…」和单素材的「移除…」默认仅从本地列表移除。选择删除远程素材组后，点击「继续」会显示组名、当前本地计数和整组永久删除的范围，包括 Mio 尚未显示的远程素材。只有点击「永久删除整组」才会对该组提交 `scope: "upstream"` 与 `confirmCascade: true`。COS 原件保留。真人授权需通过第三方渠道另行撤销。仅本地移除组时，须先逐项移除组内本地素材。
+
+删除失败或结果未知时，页面保留目标。服务器返回操作 ID 后可点击「查询原操作」；服务器明确成功后才移除对应列表项。手动重试需要重新选择范围并确认，同一目标、版本和范围沿用当前页面的 requestId。本页最近 20 个操作 ID 按环境和用户保存在 `sessionStorage`，刷新后需显式查询服务端事实。离开或隐藏页面时停止审核轮询，账号或后端变化时清空旧上下文。
 
 真实验收应连接已核验候选的 Dev；Sandbox 不自动具备素材 API。下面的本地协议替身仅用于页面与错误分支验证，不访问业务库、COS 或外部供应商：
 
@@ -114,7 +116,15 @@ node tests/materials-fixture.mjs
 # 新建名称为「结果未知」的组可观察 unknown 分支。Ctrl+C 关闭夹具与其 Demo 子进程。
 ```
 
-定向客户端与轮询回归：`node --test tests/materials.test.mjs`。这些替身和浏览器页面检查不能替代真实 COS 直传、手机认证或素材生成验收。
+使用 `node --test tests/materials.test.mjs` 运行定向客户端与轮询回归。浏览器删除回归可在另一个终端用 Playwright CLI 运行，每次使用全新的离线夹具：
+
+```bash
+playwright-cli -s=materials-delete open '<夹具输出的 URL>' --browser=chrome
+playwright-cli -s=materials-delete run-code --filename tests/materials-delete.browser.js
+playwright-cli -s=materials-delete close
+```
+
+真实远程删除、COS 直传、手机认证和素材生成须以真实后端验收为准。
 
 ### 本人真人认证验收
 

@@ -8,7 +8,8 @@ const state = {
   config: null, me: null, key: '', epoch: 0, controller: new AbortController(),
   contextController: null, contextVersion: 0, busy: false, closed: false,
   groups: new Map(), groupCursor: null, group: null, items: new Map(), itemCursor: null,
-  syncCursor: null, operations: new Map(), createIntent: null, registerIntent: null, deleteTarget: null, deleteIntent: null, uploadedAssetId: null, authCompletedGroupId: null,
+  syncCursor: null, operations: new Map(), createIntent: null, registerIntent: null, uploadedAssetId: null, authCompletedGroupId: null,
+  deleteTarget: null, deleteRequestIds: new Map(),
 };
 let authPanel;
 const labels = {
@@ -26,6 +27,9 @@ function notice(message, error = false) {
   el.notice.dataset.error = String(error);
   el.notice.classList.toggle('hidden', !message);
 }
+function errorNotice(message, error) {
+  notice(`${message} ${error?.code || 'CLIENT_ERROR'}${error?.requestId ? ` · requestId: ${error.requestId}` : ''}`, true);
+}
 function handleError(error) {
   if (error?.name === 'AbortError') return;
   if (error?.status === 401) {
@@ -40,7 +44,7 @@ function handleError(error) {
     MATERIAL_IMAGE_INVALID: '图片未满足素材规格，原件仍保留。',
     RESOURCE_IN_USE: '资源仍有素材或在途引用，暂时不能移除。',
   };
-  notice(`${hints[code] || '操作未完成。'} ${code}${error?.requestId ? ` · requestId: ${error.requestId}` : ''}`, true);
+  errorNotice(hints[code] || '操作未完成。', error);
 }
 function clearData() {
   state.epoch += 1;
@@ -49,10 +53,10 @@ function clearData() {
   authPanel?.clear(); state.authCompletedGroupId = null;
   state.groups.clear(); state.items.clear(); state.operations.clear();
   state.group = null; state.groupCursor = null; state.itemCursor = null; state.syncCursor = null;
-  state.createIntent = null; state.registerIntent = null; state.deleteTarget = null; state.deleteIntent = null; state.uploadedAssetId = null;
+  state.createIntent = null; state.registerIntent = null; state.deleteRequestIds.clear(); state.uploadedAssetId = null;
   el['source-asset-id'].value = ''; el['material-name'].value = ''; el['image-file'].value = '';
   el['new-group-name'].value = ''; el['upload-progress'].classList.add('hidden');
-  el['delete-dialog'].close(); setStage(null); notice('');
+  closeDeleteDialog(); setStage(null); notice('');
   renderGroups(); renderGroup(); renderOperations();
 }
 function renderIdentity() {
@@ -75,6 +79,8 @@ function updateButtons() {
   }
   el.mode.disabled = state.busy;
   el['group-type'].disabled = state.busy || !loggedIn;
+  el['confirm-delete'].disabled = state.busy || !loggedIn;
+  el['confirm-cascade-delete'].disabled = state.busy || !loggedIn;
   el['create-group-form'].classList.toggle('hidden', el['group-type'].value !== 'aigc');
   const groupReady = state.group?.state === 'ready';
   for (const id of ['rename-form', 'upload-form', 'register-form']) {
@@ -149,6 +155,7 @@ function renderGroups() {
   el['more-groups'].classList.toggle('hidden', !state.groupCursor);
 }
 async function selectGroup(id) {
+  closeDeleteDialog();
   const epoch = state.epoch;
   const group = await api.group(id, state.controller.signal);
   if (epoch !== state.epoch) return;
@@ -243,7 +250,11 @@ function trackOperation(operation) {
   operationPoller.watch(operation.operationId, {
     pollAfterMs: operation.pollAfterMs,
     load: (signal) => api.operation(operation.operationId, signal),
-    onValue: (value) => { if (epoch === state.epoch) { state.operations.set(value.operationId, value); renderOperations(); } },
+    onValue: (value) => {
+      if (epoch !== state.epoch || value.operationId !== operation.operationId) return;
+      state.operations.set(value.operationId, value); renderOperations();
+      if (value.state !== operation.state) renderDeleteOperation(value);
+    },
   });
 }
 function renderOperations() {
@@ -256,7 +267,10 @@ function renderOperations() {
     card.append(button('查询原操作', () => void action(async (signal, current) => {
       operationPoller.stop(op.operationId);
       const value = await api.operation(op.operationId, signal); if (!current()) return;
-      trackOperation(value); await loadGroups();
+      if (value.operationId !== op.operationId) throw new MaterialClientError(0, 'RESPONSE_INVALID');
+      trackOperation(value);
+      if (renderDeleteOperation(value)) return;
+      await loadGroups();
       await refreshSelectedGroup(signal, current);
     })));
     el.operations.append(card);
@@ -274,11 +288,114 @@ function setStage(stage) {
   }
   el['upload-status'].textContent = index >= 0 ? stageLabels[index] : '文件直接从浏览器传到 COS，失败时不会改走应用中继。';
 }
+function closeDeleteDialog() {
+  const dialog = el['delete-dialog'];
+  state.deleteTarget = null;
+  if (dialog.open) dialog.close();
+  dialog.returnValue = '';
+  el['delete-target'].textContent = '';
+  el['delete-cascade-warning'].textContent = '';
+  el['delete-count'].textContent = '';
+}
+function renderDeleteStep(cascade) {
+  el['delete-heading'].textContent = cascade ? '确认永久删除整组' : '确认移除范围';
+  el['delete-dialog'].setAttribute('aria-describedby', cascade ? 'delete-cascade-warning delete-count delete-impact' : 'delete-target delete-impact');
+  el['delete-options'].classList.toggle('hidden', cascade);
+  el['delete-cascade-warning'].classList.toggle('hidden', !cascade);
+  el['confirm-delete'].classList.toggle('hidden', cascade);
+  el['confirm-cascade-delete'].classList.toggle('hidden', !cascade);
+}
 function openDelete(kind, resource) {
-  state.deleteTarget = { kind, resource };
-  el['delete-target'].textContent = `${kind === 'groups' ? '素材组' : '素材'}：${resource.name || resource.groupId || resource.materialId}`;
-  el['delete-dialog'].querySelector('[value="local"]').checked = true;
-  el['delete-dialog'].showModal();
+  const dialog = el['delete-dialog'];
+  if (state.busy || !state.group || !resource || dialog.open) return;
+  const isGroup = kind === 'groups';
+  const id = isGroup ? resource.groupId : resource.materialId;
+  const name = resource.name || id;
+  state.deleteTarget = { kind, id, revision: resource.revision, groupId: state.group.groupId, cascade: false };
+  dialog.returnValue = '';
+  el['delete-target'].textContent = `${isGroup ? '素材组' : '素材'}「${name}」`;
+  el['delete-upstream-label'].textContent = isGroup ? '永久删除远程素材组及组内全部远程素材' : '同时删除远端资源（不可逆）';
+  el['delete-local-hint'].classList.toggle('hidden', !isGroup);
+  el['delete-count'].classList.toggle('hidden', !isGroup);
+  el['delete-count'].textContent = isGroup ? `本地登记素材 ${resource.materialCount} 张` : '';
+  el['delete-cascade-warning'].textContent = isGroup ? `永久删除远程素材组「${name}」？该组及删除时组内的全部远程素材都会被永久删除，包括尚未显示在 Mio 中的素材。删除后无法恢复。` : '';
+  el['delete-local'].checked = true;
+  el['confirm-delete'].textContent = '确认执行';
+  renderDeleteStep(false);
+  dialog.showModal();
+}
+function removeDeletedResource(kind, id, scope) {
+  if (kind === 'groups') {
+    state.groups.delete(id);
+    if (state.group?.groupId === id) {
+      state.group = null; state.items.clear(); materialPoller.stopAll(); renderGroup();
+    }
+    renderGroups(); updateButtons();
+  } else {
+    materialPoller.stop(id);
+    if (state.items.delete(id) && state.group) {
+      const group = { ...state.group, materialCount: Math.max(0, state.group.materialCount - 1) };
+      state.group = group;
+      if (state.groups.has(group.groupId)) state.groups.set(group.groupId, group);
+      renderGroup(); renderGroups();
+    }
+    renderMaterials();
+  }
+  notice(scope === 'local' ? '已完成本地移除，远端资源和 COS 原件保留。' : '远程删除已完成，COS 原件保留。');
+}
+function renderDeleteOperation(operation) {
+  const isGroup = operation.kind === 'delete_group_upstream';
+  if (!isGroup && operation.kind !== 'delete_material_upstream') return false;
+  if (operation.state === 'succeeded' && operation.resultLocalId) {
+    removeDeletedResource(isGroup ? 'groups' : 'items', operation.resultLocalId, 'upstream');
+  } else if (operation.state === 'failed') {
+    errorNotice('删除失败。', { code: operation.errorCode || 'MATERIAL_OPERATION_FAILED' });
+  } else if (operation.state === 'deleting') {
+    notice('删除尚未完成，请查询原操作。');
+  } else {
+    notice('删除结果未知，请查询原操作。', true);
+  }
+  return true;
+}
+function handleDeleteError(error) {
+  if (error?.name === 'AbortError' || error?.status === 401) { handleError(error); return; }
+  const uncertain = error.status === 0 || error.status >= 500 || error.code === 'UPSTREAM_RESULT_UNKNOWN';
+  errorNotice(uncertain ? '删除结果未知。请核对资源状态；重试时需再次确认。' : '删除失败。', error);
+}
+function submitDelete(scope, confirmCascade = false) {
+  const target = state.deleteTarget;
+  if (!el['delete-dialog'].open || !target || state.busy) return;
+  closeDeleteDialog();
+  void action(async (signal, current) => {
+    const { kind, id, revision, groupId } = target;
+    const isGroup = kind === 'groups';
+    const resource = isGroup ? state.group : state.items.get(id);
+    if (state.group?.groupId !== groupId || resource?.revision !== revision) {
+      notice('删除目标已变化，请重新确认。', true);
+      return;
+    }
+    const signature = `${kind}:${id}:${revision}:${scope}`;
+    if (!state.deleteRequestIds.has(signature)) state.deleteRequestIds.set(signature, crypto.randomUUID());
+    const payload = { requestId: state.deleteRequestIds.get(signature), revision, scope, ...(confirmCascade ? { confirmCascade: true } : {}) };
+    let result;
+    try { result = await api.deleteResource(kind, id, payload, signal); }
+    catch (error) { if (current()) handleDeleteError(error); return; }
+    if (!current()) return;
+    if (scope === 'local') {
+      const deleted = isGroup ? result.group : result.material;
+      if (deleted?.state === 'deleted' && (isGroup ? deleted.groupId : deleted.materialId) === id) removeDeletedResource(kind, id, scope);
+      else handleDeleteError(new MaterialClientError(0, 'RESPONSE_INVALID'));
+      return;
+    }
+    const operation = result.operation;
+    const expectedKind = isGroup ? 'delete_group_upstream' : 'delete_material_upstream';
+    if (!operation?.operationId || operation.kind !== expectedKind || (operation.state === 'succeeded' && operation.resultLocalId !== id)) {
+      handleDeleteError(new MaterialClientError(0, 'RESPONSE_INVALID'));
+      return;
+    }
+    trackOperation(operation);
+    renderDeleteOperation(operation);
+  });
 }
 async function syncGroup(next, signal, current) {
   const result = await api.syncGroup(state.group.groupId, next ? state.syncCursor : null, signal);
@@ -312,9 +429,10 @@ el.mode.addEventListener('change', () => {
   clearData(); state.me = null; state.key = ''; renderIdentity();
   void action(async (signal) => { await api.setMode(mode, signal); await refreshContext(); }, { needsLogin: false, checkContext: false });
 });
-el['group-type'].addEventListener('change', () => void action(async () => {
-  materialPoller.stopAll(); state.group = null; renderGroup(); await loadGroups();
-}));
+el['group-type'].addEventListener('change', () => {
+  closeDeleteDialog();
+  void action(async () => { materialPoller.stopAll(); state.group = null; renderGroup(); await loadGroups(); });
+});
 el['reload-groups'].addEventListener('click', () => void action(() => loadGroups()));
 el['more-groups'].addEventListener('click', () => void action(() => loadGroups(true)));
 el['reload-materials'].addEventListener('click', () => void action(() => loadMaterials()));
@@ -344,24 +462,28 @@ el['rename-form'].addEventListener('submit', (event) => {
 el['sync-group'].addEventListener('click', () => void action((signal, current) => syncGroup(false, signal, current)));
 el['sync-next'].addEventListener('click', () => void action((signal, current) => syncGroup(true, signal, current)));
 el['remove-group'].addEventListener('click', () => openDelete('groups', state.group));
-el['delete-dialog'].addEventListener('close', () => {
-  if (el['delete-dialog'].returnValue !== 'confirm' || !state.deleteTarget) return;
-  const { kind, resource } = state.deleteTarget;
-  const scope = el['delete-dialog'].querySelector('[name="delete-scope"]:checked').value;
-  void action(async (signal, current) => {
-    const id = kind === 'groups' ? resource.groupId : resource.materialId;
-    const signature = `${kind}:${id}:${resource.revision}:${scope}`;
-    if (state.deleteIntent?.signature !== signature) state.deleteIntent = { signature, payload: { requestId: crypto.randomUUID(), revision: resource.revision, scope } };
-    const result = await api.deleteResource(kind, id, state.deleteIntent.payload, signal);
-    if (!current()) return;
-    trackOperation(result.operation);
-    if (result.operation?.state === 'failed') throw new MaterialClientError(409, result.operation.errorCode || 'MATERIAL_OPERATION_FAILED');
-    notice(scope === 'local' ? '已完成本地移除，远端和 COS 原件保留。' : '远端删除请求已返回，请以操作终态为准。COS 原件保留。');
-    const completed = scope === 'local' || result.operation?.state === 'succeeded';
-    if (kind === 'groups' && completed) { state.group = null; state.items.clear(); materialPoller.stopAll(); renderGroup(); }
-    else await refreshSelectedGroup(signal, current);
-    await loadGroups();
+el['cancel-delete'].addEventListener('click', closeDeleteDialog);
+el['delete-dialog'].addEventListener('close', closeDeleteDialog);
+for (const radio of [el['delete-local'], el['delete-upstream']]) {
+  radio.addEventListener('change', () => {
+    el['confirm-delete'].textContent = el['delete-upstream'].checked && state.deleteTarget?.kind === 'groups' ? '继续' : '确认执行';
   });
+}
+el['confirm-delete'].addEventListener('click', (event) => {
+  const target = state.deleteTarget;
+  if (!event.isTrusted || !el['delete-dialog'].open || !target || target.cascade || state.busy) return;
+  const scope = el['delete-upstream'].checked ? 'upstream' : 'local';
+  if (target.kind === 'groups' && scope === 'upstream') {
+    target.cascade = true;
+    renderDeleteStep(true);
+    el['delete-cascade-warning'].focus();
+    return;
+  }
+  submitDelete(scope);
+});
+el['confirm-cascade-delete'].addEventListener('click', (event) => {
+  if (!event.isTrusted || event.detail > 1 || !state.deleteTarget?.cascade) return;
+  submitDelete('upstream', true);
 });
 el['upload-form'].addEventListener('submit', (event) => {
   event.preventDefault(); const file = el['image-file'].files[0]; if (!file) return;
@@ -406,6 +528,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('focus', () => { if (!document.hidden) void action(() => {}, { needsLogin: false }); });
 window.addEventListener('pagehide', () => {
+  closeDeleteDialog();
   state.closed = true; state.contextController?.abort(); state.controller.abort(); materialPoller.stopAll(); operationPoller.stopAll();
   authPanel.clear(); authPanel.setVisible(false);
 });

@@ -93,10 +93,10 @@ test('direct upload refuses a relay, HTTP, URL credentials, or a hostname suffix
   }
 });
 
-test('resource deletion preserves explicit scope/requestId/revision and cannot send arbitrary URLs', async () => {
+test('resource deletion sends the confirmed group cascade to the explicit delete endpoint', async () => {
   let observed;
   const client = createMaterialsClient({ fetcher: async (path, options) => { observed = { path, options }; return json({ state: 'deleted' }); } });
-  const payload = { requestId: assetId, revision: 3, scope: 'upstream' };
+  const payload = { requestId: assetId, revision: 3, scope: 'upstream', confirmCascade: true };
   await client.deleteResource('groups', groupId, payload);
   assert.equal(observed.path, `/api/v1/materials/groups/${groupId}/delete`);
   assert.equal(observed.options.method, 'POST'); assert.deepEqual(JSON.parse(observed.options.body), payload);

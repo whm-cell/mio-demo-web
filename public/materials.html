@@ -37,7 +37,7 @@
         <div id="groups" class="stack"></div>
         <button id="more-groups" class="btn btn-secondary hidden" type="button">加载下一页</button>
       </section>
-      <section class="panel" aria-labelledby="operations-heading"><h2 id="operations-heading" class="panel-title">本页操作记录</h2><p class="tiny muted">结果未知时保留原操作，不自动重复创建。</p><div id="operations" class="stack"><p class="small muted">暂无操作。</p></div></section>
+      <section class="panel" aria-labelledby="operations-heading"><h2 id="operations-heading" class="panel-title">本页操作记录</h2><p class="tiny muted">结果未知时，可使用服务端返回的操作 ID 查询。</p><div id="operations" class="stack"><p class="small muted">暂无操作。</p></div></section>
     </aside>
     <section class="materials-content stack" aria-label="素材组详情">
       <p id="notice" class="material-notice hidden" role="status" aria-live="polite"></p>
@@ -55,7 +55,7 @@
           <div class="panel-head"><div><h2 id="group-name" class="detail-title"></h2><p id="group-id" class="mono tiny muted"></p></div><span id="group-state" class="pill pill-muted"></span></div>
           <p id="group-summary" class="small muted"></p>
           <form id="rename-form" class="inline-form"><label class="field"><span class="field-label">组名称</span><input id="rename-name" type="text" maxlength="100" required /></label><button class="btn btn-secondary" type="submit">保存到远端</button></form>
-          <div class="row-actions"><button id="sync-group" class="btn btn-secondary" type="button">同步首批素材</button><button id="sync-next" class="btn btn-secondary hidden" type="button">同步下一批</button><button id="remove-group" class="btn btn-danger" type="button">移除空组…</button></div>
+          <div class="row-actions"><button id="sync-group" class="btn btn-secondary" type="button">同步首批素材</button><button id="sync-next" class="btn btn-secondary hidden" type="button">同步下一批</button><button id="remove-group" class="btn btn-danger" type="button">移除素材组…</button></div>
           <p id="sync-summary" class="small muted">每次只同步一批，不自动扫描其他组。</p>
         </section>
         <section class="panel" aria-labelledby="upload-heading">
@@ -72,7 +72,25 @@
       </div>
     </section>
   </main>
-  <dialog id="delete-dialog" class="material-dialog"><form method="dialog" class="stack"><h2>确认移除范围</h2><p id="delete-target" class="small"></p><label class="choice"><input type="radio" name="delete-scope" value="local" checked />仅从本地列表移除，远端资源保留</label><label class="choice"><input type="radio" name="delete-scope" value="upstream" />同时删除远端资源（不可逆）</label><p class="small muted">两种操作均不删除 COS 原件，也不代表撤销真人授权。非空组会被拒绝，先逐项处理素材。</p><div class="row-actions"><button class="btn btn-secondary" value="cancel">取消</button><button id="confirm-delete" class="btn btn-danger" value="confirm">确认执行</button></div></form></dialog>
+  <dialog id="delete-dialog" class="material-dialog" aria-labelledby="delete-heading" aria-describedby="delete-target delete-impact">
+    <div class="stack">
+      <h2 id="delete-heading">确认移除范围</h2>
+      <div id="delete-options">
+        <p id="delete-target" class="small"></p>
+        <label class="choice"><input id="delete-local" type="radio" name="delete-scope" value="local" checked />仅从本地列表移除，远端资源保留</label>
+        <label class="choice"><input id="delete-upstream" type="radio" name="delete-scope" value="upstream" /><span id="delete-upstream-label">同时删除远端资源（不可逆）</span></label>
+        <p id="delete-local-hint" class="small muted hidden">仅从本地移除组时，请先逐项移除组内的本地素材。</p>
+      </div>
+      <p id="delete-cascade-warning" class="small hidden" tabindex="-1"></p>
+      <p id="delete-count" class="small muted hidden"></p>
+      <p id="delete-impact" class="small muted">COS 原件会保留。真人授权需通过第三方渠道另行撤销。</p>
+      <div class="row-actions">
+        <button id="cancel-delete" class="btn btn-secondary" type="button" autofocus>取消</button>
+        <button id="confirm-delete" class="btn btn-danger" type="button">确认执行</button>
+        <button id="confirm-cascade-delete" class="btn btn-danger hidden" type="button">永久删除整组</button>
+      </div>
+    </div>
+  </dialog>
   <script type="module" src="/materials.js"></script>
 </body>
 </html>
