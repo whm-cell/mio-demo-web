@@ -23,7 +23,7 @@ import {
   testOnelinkCatalog,
   uploadImageAsset,
 } from './api.js';
-import { createAudioWorkspace } from './audio.js';
+import { createAudioChat } from './audio-chat.js';
 
 const NON_TERMINAL_JOB_STATUSES = new Set(['accepted', 'submitted', 'processing', 'materializing']);
 const NON_TERMINAL_STATUS_ORDER = {
@@ -148,7 +148,8 @@ function collectDomElements() {
 }
 
 const el = collectDomElements();
-const audioWorkspace = typeof document === 'undefined' ? null : createAudioWorkspace({
+const audioWorkspace = typeof document === 'undefined' ? null : createAudioChat({
+  getContext: () => ({ userId: state.me?.userId, mode: state.config?.mode, providerRevision: state.provider?.revision, catalogVersion: state.provider?.catalog?.version }),
   onConfigure: () => el.openProviderModalBtn.click(),
   onLogin: () => {
     el.authEmailInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -158,9 +159,9 @@ const audioWorkspace = typeof document === 'undefined' ? null : createAudioWorks
 
 function syncAudioContext() {
   const providerSummary = document.getElementById('audioProviderSummary');
-  providerSummary.textContent = !state.me ? '登录后可在音色库选择模型。'
-    : state.provider?.hasKey ? 'OneLink Key 已配置。音色模型可在右侧选择，音色需手动刷新。'
-      : '尚未配置 OneLink Key。保存并测试 Key 后，可在右侧选择音色模型。';
+  providerSummary.textContent = !state.me ? '登录后开始音频对话、文字配音或声音复刻。'
+    : state.provider?.hasKey ? 'OneLink Key 已配置。可分别选择对话模型、配音模型和音色。'
+      : '尚未配置 OneLink Key。保存并测试 Key 后，选择已开放的配音或复刻模型。';
   audioWorkspace?.setContext({
     userId: state.me?.userId,
     mode: state.config?.mode,
@@ -213,6 +214,16 @@ function formatApiError(err, fallback) {
     return err.message && err.message !== err.code ? `${err.code}: ${err.message}` : err.code;
   }
   return err instanceof Error ? err.message : fallback;
+}
+
+function providerKeyValidationMessage(apiKey, keyBytes = new TextEncoder().encode(apiKey).length) {
+  if (keyBytes > 4096) {
+    return `Key 过长（${keyBytes} 字节，上限 4096 字节），请确认只粘贴 Key 本身，而不是整段文件或页面内容。`;
+  }
+  if (!/^[\x21-\x7e]+$/.test(apiKey) || apiKey.includes('*')) {
+    return 'Key 格式无效：请只粘贴 OneLink 控制台提供的英文、数字和符号密钥，不要粘贴“可用生图模型（Image）”等页面文字，也不要在 Key 中加入空格。';
+  }
+  return null;
 }
 
 function setSseStatus(text, tone = 'muted') {
@@ -534,7 +545,9 @@ function renderModels() {
   if (runnableImage.length === 0) {
     const li = document.createElement('li');
     li.className = 'muted tiny';
-    li.textContent = '暂无可运行生图模型';
+    li.textContent = state.models.length > 0
+      ? '目录尚未成功发现：请点击“配置 / 测试 Key”，重新粘贴有效的 OneLink Key 后测试目录。'
+      : '暂无可运行生图模型';
     el.imageModelsList.append(li);
   } else {
     for (const item of runnableImage) {
@@ -1775,6 +1788,8 @@ function bindEvents() {
       return;
     }
     el.providerModalFeedback.classList.add('hidden');
+    // Never resubmit a value left by a previous attempt or browser autofill.
+    el.providerApiKeyInput.value = '';
     state.provider = await getOnelinkProvider().catch(() => state.provider);
     renderProviderModalSummary();
     el.providerModal.showModal();
@@ -1788,6 +1803,13 @@ function bindEvents() {
     e.preventDefault();
     const apiKey = el.providerApiKeyInput.value.trim();
     if (!apiKey) return;
+    const keyBytes = new TextEncoder().encode(apiKey).length;
+    const validationMessage = providerKeyValidationMessage(apiKey, keyBytes);
+    if (validationMessage) {
+      el.providerModalFeedback.textContent = `保存失败：${validationMessage}`;
+      el.providerModalFeedback.className = 'error-text';
+      return;
+    }
     el.saveProviderKeyBtn.disabled = true;
     el.providerModalFeedback.classList.add('hidden');
     try {
@@ -1799,7 +1821,11 @@ function bindEvents() {
       el.providerModalFeedback.className = 'small';
       await refreshProviderAndModels();
     } catch (err) {
-      el.providerModalFeedback.textContent = `保存失败：${formatApiError(err, '未知错误')}`;
+      const sizeHint = err?.code === 'BODY_TOO_LARGE' ? `（提交 ${keyBytes} 字节）` : '';
+      const message = err?.code === 'PROVIDER_KEY_INVALID'
+        ? 'Key 格式无效：请只粘贴 OneLink 控制台提供的英文、数字和符号密钥，不要粘贴页面文字。'
+        : formatApiError(err, '未知错误');
+      el.providerModalFeedback.textContent = `保存失败：${message}${sizeHint}`;
       el.providerModalFeedback.className = 'error-text';
     } finally {
       el.saveProviderKeyBtn.disabled = false;

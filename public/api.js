@@ -128,14 +128,22 @@ export function listOnelinkModels() {
   return requestJson('/api/v1/providers/onelink/models');
 }
 
-export function listConversations(limit = 50) {
-  return requestJson(`/api/v1/conversations?limit=${limit}`);
+export function listConversations(limit = 50, workspace) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (workspace) query.set('workspace', workspace);
+  return requestJson(`/api/v1/conversations?${query}`);
 }
 
-export function createConversation(modelRef) {
+export function createConversation(modelRef, workspace) {
   return requestJson('/api/v1/conversations', {
     method: 'POST',
-    json: modelRef ? { modelRef } : {},
+    json: { ...(modelRef ? { modelRef } : {}), ...(workspace ? { workspace } : {}) },
+  });
+}
+
+export function setConversationAudioSelection(conversationId, voiceRef, expectedRevision) {
+  return requestJson('/api/v1/conversations/' + encodeURIComponent(conversationId) + '/audio-selection', {
+    method: 'PATCH', json: { voiceRef, expectedRevision },
   });
 }
 
@@ -146,13 +154,14 @@ export function getConversationHistory(conversationId, afterSeq = -1, limit = 10
   );
 }
 
-export function sendConversationMessage(conversationId, { requestId, text, imageAssetIds }) {
+export function sendConversationMessage(conversationId, { requestId, text, imageAssetIds, audioContext }) {
   const id = encodeURIComponent(conversationId);
   const cleanedIds = normalizeImageAssetIds(imageAssetIds);
   const payload = {
     requestId,
     text,
     ...(cleanedIds.length > 0 ? { imageAssetIds: cleanedIds } : {}),
+    ...(audioContext ? { audioContext } : {}),
   };
   return requestJson(`/api/v1/conversations/${id}/messages`, {
     method: 'POST',
@@ -235,7 +244,7 @@ export function recoverImageJob(jobId) {
   });
 }
 
-// Audio reads use the local directory. Only explicit refresh queries the provider.
+// Audio voice reads and refreshes use the local database directory.
 export function listAudioModels(options = {}) {
   return requestJson('/api/v1/audio/models', options);
 }
@@ -251,9 +260,9 @@ export function listAudioVoices(filters = {}, options = {}) {
   return requestJson(`/api/v1/audio/voices${suffix}`, options);
 }
 
-export function refreshAudioVoices(modelRef, options = {}) {
+export function refreshAudioVoices(options = {}) {
   return requestJson('/api/v1/audio/voices/refresh', {
-    ...options, method: 'POST', json: { modelRef },
+    ...options, method: 'POST', json: {},
   });
 }
 
@@ -265,4 +274,54 @@ export function setAudioVoiceFavorite(voiceRef, favorite, options = {}) {
   return requestJson(`/api/v1/audio/voices/${encodeURIComponent(voiceRef)}`, {
     ...options, method: 'PATCH', json: { favorite },
   });
+}
+
+
+export function listAudioOperationModels(operation, options = {}) {
+  return requestJson(`/api/v1/audio/models?operation=${encodeURIComponent(operation)}`, options);
+}
+
+export function createAudioJob(input, options = {}) {
+  return requestJson('/api/v1/audio/jobs', { ...options, method: 'POST', json: input });
+}
+
+export function cloneAudioVoice(input, options = {}) {
+  return requestJson('/api/v1/audio/voices/clone', { ...options, method: 'POST', json: input });
+}
+
+export function getAudioJob(jobId, options = {}) {
+  return requestJson(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}`, options);
+}
+
+export function recoverAudioJob(jobId, options = {}) {
+  return requestJson(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}/recover`, { ...options, method: 'POST', json: {} });
+}
+
+export function cancelAudioJob(jobId, options = {}) {
+  return requestJson(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}/cancel`, { ...options, method: 'POST', json: {} });
+}
+
+export function listAudioRecords(filters = {}, options = {}) {
+  const query = new URLSearchParams();
+  for (const key of ['limit', 'before']) if (filters[key] !== undefined) query.set(key, String(filters[key]));
+  return requestJson('/api/v1/audio/records' + (query.size ? `?${query}` : ''), options);
+}
+
+export function getAudioRecord(recordId, options = {}) {
+  return requestJson(`/api/v1/audio/records/${encodeURIComponent(recordId)}`, options);
+}
+
+export async function uploadAudioSample(file, onStage) {
+  const extensions = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
+  const extension = file.name?.split('.').at(-1)?.toLowerCase();
+  const contentType = extensions[extension];
+  if (!contentType || !file.size || file.size > 20 * 1024 * 1024) {
+    throw new ApiError(400, 'AUDIO_SAMPLE_INVALID', '请选择不超过 20 MiB 的 MP3、WAV 或 M4A 文件。');
+  }
+  onStage?.('正在申请样本上传地址…');
+  const init = await createAssetUpload({ filename: file.name, contentType, size: file.size });
+  onStage?.('正在上传声音样本…');
+  await putAssetBinaryViaRelay(init.uploadUrl, file, contentType);
+  onStage?.('正在确认样本资产…');
+  return completeAssetUpload(init.assetId);
 }

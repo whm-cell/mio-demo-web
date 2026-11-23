@@ -14,7 +14,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const demoRoot = resolve(__dirname, '..');
 const apifoxRoot = resolve(demoRoot, '../mio-apifox');
 const mioRoot = resolve(demoRoot, '../mio');
-const samplePngPath = join(apifoxRoot, 'fixtures/sample.png');
+const samplePngPath = existsSync(join(apifoxRoot, 'fixtures/sample.png')) ? join(apifoxRoot, 'fixtures/sample.png') : join(__dirname, 'fixtures/sample.png');
 
 const requireFromMio = createRequire(join(mioRoot, 'package.json'));
 const { Client } = requireFromMio('pg');
@@ -601,6 +601,8 @@ function createMockDomEnv() {
       this.attributes = new Map();
       this.listeners = new Map();
       this.children = [];
+      this.parentNode = null;
+      this.open = false;
       this.scrollHeight = 0;
       this.scrollTop = 0;
       this.clientHeight = 400;
@@ -658,21 +660,71 @@ function createMockDomEnv() {
       this.focused = true;
     }
 
+    get firstChild() {
+      return this.children[0] || null;
+    }
+
+    remove() {
+      if (!this.parentNode) return;
+      const siblings = this.parentNode.children;
+      const index = siblings.indexOf(this);
+      if (index >= 0) siblings.splice(index, 1);
+      this.parentNode = null;
+    }
+
+    insertBefore(node, before) {
+      node.remove();
+      const index = this.children.indexOf(before);
+      this.children.splice(index < 0 ? this.children.length : index, 0, node);
+      node.parentNode = this;
+    }
+
+    showModal() {
+      this.open = true;
+    }
+
+    close() {
+      if (!this.open) return;
+      this.open = false;
+      for (const handler of this.listeners.get('close') || []) handler({ target: this });
+    }
+
     append(...nodes) {
       for (const n of nodes) {
         if (!n) continue;
         if (n.nodeType === 11) {
-          this.children.push(...n.children);
+          for (const child of [...n.children]) {
+            child.remove();
+            this.children.push(child);
+            child.parentNode = this;
+          }
           n.children = [];
         } else {
+          n.remove();
           this.children.push(n);
+          n.parentNode = this;
         }
       }
     }
 
     replaceChildren(...nodes) {
+      for (const child of this.children) child.parentNode = null;
       this.children = [];
       this.append(...nodes);
+    }
+
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+
+    querySelectorAll(selector) {
+      const classes = selector
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.startsWith('.'))
+        .map((part) => part.slice(1));
+      return findAll(this, (n) => classes.some((name) => n.classList?.contains(name)))
+        .filter((n) => n !== this);
     }
   }
 

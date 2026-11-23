@@ -1,10 +1,10 @@
 import {
-  ApiError, getAudioVoice, listAudioModels, listAudioVoices,
+  ApiError, getAsset, getAudioVoice, listAudioOperationModels, listAudioVoices,
   refreshAudioVoices, setAudioVoiceFavorite,
 } from './api.js';
 
 const SOURCES = { system: '系统音色', voice_cloning: '复刻音色', voice_generation: '生成音色' };
-const CATALOG_LABELS = { empty: '尚未同步', running: '供应商刷新中', connected: '目录已连接', failed: '最近刷新失败' };
+const CATALOG_LABELS = { empty: '本地目录为空', running: '本地目录读取中', connected: '本地目录已载入', failed: '本地目录读取失败' };
 const ERROR_HINTS = {
   UNAUTHORIZED: '登录已失效，请重新登录当前环境的账号。',
   NOT_FOUND: '当前后端未开放音色接口，请检查服务版本与音频模块配置。',
@@ -12,13 +12,7 @@ const ERROR_HINTS = {
   PROVIDER_NOT_CONFIGURED: '请先保存 OneLink Key，并测试发现模型目录。',
   VOICE_UNAVAILABLE: '音色服务暂时不可用，请检查后端 providers 配置与数据库迁移。',
   VOICE_REFRESH_BUSY: '当前账号已有音色刷新任务，请稍后重新读取目录。',
-  VOICE_REFRESH_INTERRUPTED: '上一次刷新已中断，可点击刷新供应商音色重新查询。',
-  VOICE_UPSTREAM_AUTH: '供应商凭据校验失败，请检查 OneLink Key。',
-  VOICE_UPSTREAM_LIMITED: '供应商请求受限，请稍后手动刷新。',
-  VOICE_TIMEOUT: '供应商查询超时，最近成功的音色目录仍会保留。',
-  VOICE_CREDENTIAL_CHANGED: '刷新期间凭据发生变化，请使用当前配置重新刷新。',
-  VOICE_ROUTE_CHANGED: '模型适配已变化，请重新读取模型目录。',
-  VOICE_REFRESH_SUPERSEDED: '此次刷新已被更新的请求取代，请重新读取目录。',
+  VOICE_REFRESH_INTERRUPTED: '上一次本地目录读取已中断，请重新读取。',
 };
 
 function errorText(error) {
@@ -39,7 +33,7 @@ function dateLabel(value) {
   return value && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '暂无记录';
 }
 
-export function createAudioWorkspace({ onConfigure, onLogin }) {
+export function createAudioWorkspace({ onConfigure, onLogin, onSelect }) {
   const ids = ['ModelSelect', 'RefreshBtn', 'ReloadBtn', 'LoginHint', 'LoginBtn', 'SignedIn',
     'ModelHint', 'ModelHintText', 'ConfigureBtn', 'CatalogStatus', 'CatalogTime', 'CatalogWarning',
     'Feedback', 'FilterForm', 'Search', 'Source', 'FavoriteOnly', 'SearchBtn', 'ClearFiltersBtn',
@@ -56,6 +50,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
   let requests = new AbortController();
   let models = [];
   let items = [];
+  let total = 0;
   let catalog = null;
   let cursor = null;
   let loaded = false;
@@ -79,8 +74,8 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     ui.SignedIn.classList.toggle('hidden', !signedIn);
     ui.ReloadBtn.disabled = !signedIn || busy;
     ui.ModelSelect.disabled = busy || !models.length;
-    ui.RefreshBtn.disabled = !signedIn || !models.length || busy || catalog?.status === 'running';
-    ui.RefreshBtn.textContent = refreshing ? '正在刷新供应商音色…' : '刷新供应商音色';
+    ui.RefreshBtn.disabled = !signedIn || busy || catalog?.status === 'running';
+    ui.RefreshBtn.textContent = refreshing ? '正在读取本地音色…' : '重新读取本地音色';
     for (const field of [ui.Search, ui.Source, ui.FavoriteOnly, ui.SearchBtn, ui.ClearFiltersBtn]) {
       field.disabled = busy;
     }
@@ -93,15 +88,14 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     ui.ModelHint.classList.toggle('hidden', loading || (models.length > 0 && !modelError));
     ui.ModelHintText.textContent = modelError
       ? '音色模型读取失败：' + errorText(modelError)
-      : '当前账号暂无可用的音色目录模型。请先配置 Key 并发现目录；后端需启用相应模型的音色适配。';
+      : '本地音色仍可浏览，但当前账号暂无可运行的配音模型。';
     const status = catalog?.status || 'empty';
     ui.CatalogStatus.textContent = CATALOG_LABELS[status] || status;
     ui.CatalogStatus.className = 'pill pill-' + (status === 'connected' && !catalog?.stale ? 'success' : status === 'failed' ? 'danger' : 'muted');
-    ui.CatalogTime.textContent = catalog?.succeededAt ? '最近同步：' + dateLabel(catalog.succeededAt) : '尚无成功同步记录';
+    ui.CatalogTime.textContent = catalog?.succeededAt ? '本地更新：' + dateLabel(catalog.succeededAt) : '本地暂无音色记录';
     const warning = [];
-    if (catalog?.stale) warning.push('当前展示最近保存的目录，可能已过期。');
-    if (catalog && !catalog.current && catalog.succeededAt) warning.push('当前凭据或模型适配已变化，请重新刷新。');
-    if (catalog?.status === 'running') warning.push('供应商查询进行中，稍后点击「重新读取」查看结果。');
+    if (catalog?.stale) warning.push('当前本地目录状态可能已过期。');
+    if (catalog?.status === 'running') warning.push('本地目录读取中，稍后点击「重新读取」查看结果。');
     if (catalog?.errorCode) warning.push(ERROR_HINTS[catalog.errorCode] || catalog.errorCode);
     ui.CatalogWarning.textContent = warning.join(' ');
     ui.CatalogWarning.classList.toggle('hidden', !warning.length);
@@ -111,7 +105,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     const previous = ui.ModelSelect.value;
     ui.ModelSelect.replaceChildren();
     if (!models.length) {
-      const option = node('option', '', '暂无可用音色模型');
+      const option = node('option', '', '暂无可用配音模型');
       option.value = '';
       ui.ModelSelect.append(option);
     }
@@ -135,8 +129,8 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
 
   function renderList() {
     renderControls();
-    ui.VoiceCount.textContent = loaded && !listError ? ' / ' + items.length + (cursor ? '+' : '') : '';
-    ui.ListSummary.textContent = items.length ? '已显示 ' + items.length + ' 个音色' + (cursor ? '，还有更多' : ' · 已全部加载') : '';
+    ui.VoiceCount.textContent = loaded && !listError ? ' / ' + total : '';
+    ui.ListSummary.textContent = items.length ? '已显示 ' + items.length + ' / ' + total + ' 个音色' : '';
     ui.Error.classList.toggle('hidden', !listError);
     ui.ErrorText.textContent = listError ? errorText(listError) : '';
     ui.ErrorTitle.textContent = items.length ? '读取失败，已保留当前列表' : '音色目录暂时不可用';
@@ -144,7 +138,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     const filtered = Boolean(filters.search || filters.source || filters.favorite);
     ui.EmptyTitle.textContent = filtered ? '没有找到符合条件的音色' : '你的音色库，等待第一种声音';
     ui.EmptyText.textContent = filtered ? '试试其他关键词、切换来源，或重置筛选条件。'
-      : models.length ? '选择音色目录模型，点击「刷新供应商音色」同步你的可用音色。' : '配置可用模型后，即可同步音色目录。';
+      : '本机数据库暂未保存音色。';
     ui.VoiceGrid.replaceChildren();
     for (const voice of items) {
       const card = node('article', 'voice-card' + (!voice.available ? ' voice-unavailable' : ''));
@@ -154,16 +148,38 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
       const description = node('p', 'voice-description', voice.descriptions?.join(' · ') || '此音色暂未提供描述');
       const tags = node('div', 'badge-row');
       tags.append(node('span', 'pill pill-muted', SOURCES[voice.source] || voice.source));
-      tags.append(node('span', 'pill ' + (voice.available ? 'pill-accent' : 'pill-warn'), voice.available ? '目录可用' : '当前不可用'));
+      tags.append(node('span', 'pill ' + (voice.available ? 'pill-accent' : 'pill-warn'), voice.available && voice.generationAvailable ? '可用于生成' : '暂不能生成'));
       const footer = node('div', 'voice-card-footer');
       const detail = node('button', 'btn-link small', '查看详情 ↗');
       detail.type = 'button';
       detail.setAttribute('aria-label', '查看音色详情 ' + voice.name);
       detail.addEventListener('click', () => void openDetail(voice));
-      footer.append(node('span', 'muted tiny', '试听暂未开放'), detail);
+      const use = node('button', 'btn btn-accent btn-xs', '选择音色');
+      use.type = 'button'; use.disabled = !voice.available || !voice.generationAvailable || !onSelect;
+      use.addEventListener('click', () => onSelect?.(voice));
+      const audition = node('button', 'btn btn-secondary btn-xs', voice.previewAssetId ? '播放预览' : '试读一段');
+      audition.type = 'button'; audition.disabled = !voice.previewAssetId && (!voice.available || !voice.generationAvailable || !onSelect);
+      audition.addEventListener('click', () => voice.previewAssetId ? void previewVoice(voice, card) : onSelect?.(voice, { readPreset: true }));
+      footer.append(use, audition, detail);
       card.append(head, name, description, tags, footer);
       ui.VoiceGrid.append(card);
     }
+  }
+
+  async function previewVoice(voice, container) {
+    const generation = epoch;
+    if (!voice.previewAssetId) return;
+    try {
+      const asset = await getAsset(voice.previewAssetId);
+      if (generation !== epoch) return;
+      if (typeof asset.downloadUrl !== 'string' || !asset.downloadUrl) throw new Error('预览尚无可用下载地址');
+      const url = new URL(asset.downloadUrl, window.location.origin);
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('预览地址不可用');
+      let audio = container.querySelector('audio');
+      if (!audio) { audio = node('audio', 'audio-player voice-preview'); audio.controls = true; audio.preload = 'metadata'; container.append(audio); }
+      audio.src = url.href;
+      feedback('预览已加载，点击播放器试听。');
+    } catch (error) { if (generation === epoch) feedback('读取预览失败：' + errorText(error), true); }
   }
 
   async function loadAll() {
@@ -174,7 +190,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     feedback();
     renderControls();
     const results = await Promise.allSettled([
-      listAudioModels({ signal: requests.signal }),
+      listAudioOperationModels('tts', { signal: requests.signal }),
       listAudioVoices({ ...filters, limit: 12 }, { signal: requests.signal }),
     ]);
     if (generation !== epoch || sequence !== listSequence) return;
@@ -184,6 +200,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     listError = voiceResult.status === 'rejected' ? voiceResult.reason : null;
     if (voiceResult.status === 'fulfilled') {
       items = voiceResult.value.items || [];
+      total = voiceResult.value.total ?? items.length;
       catalog = voiceResult.value.catalog;
       cursor = voiceResult.value.nextCursor;
     }
@@ -204,6 +221,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
       const result = await listAudioVoices({ ...filters, limit: 12, ...(append && cursor ? { cursor } : {}) }, { signal: requests.signal });
       if (generation !== epoch || sequence !== listSequence) return;
       items = append ? [...items, ...result.items.filter((item) => !items.some((old) => old.voiceRef === item.voiceRef))] : result.items;
+      total = result.total ?? items.length;
       catalog = result.catalog;
       cursor = result.nextCursor;
       loaded = true;
@@ -230,7 +248,18 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     ]) {
       data.append(node('dt', '', key), node('dd', key === '音色引用' ? 'mono' : '', value || '供应商未提供'));
     }
-    ui.DetailBody.append(data, node('p', 'audio-callout small', '当前提供音色信息与收藏，尚不支持试听或生成音频。'));
+    const actions = node('div', 'audio-detail-actions');
+    const use = node('button', 'btn btn-primary btn-sm', '使用这个音色');
+    use.type = 'button'; use.disabled = !voice.available || !voice.generationAvailable || !onSelect;
+    use.addEventListener('click', () => { ui.VoiceDialog.close(); onSelect?.(voice); });
+    const audition = node('button', 'btn btn-secondary btn-sm', voice.previewAssetId ? '播放预览' : '试读一段');
+    audition.type = 'button'; audition.disabled = !voice.previewAssetId && (!voice.available || !voice.generationAvailable || !onSelect);
+    audition.addEventListener('click', () => {
+      if (voice.previewAssetId) void previewVoice(voice, ui.DetailBody);
+      else { ui.VoiceDialog.close(); onSelect?.(voice, { readPreset: true }); }
+    });
+    actions.append(use, audition);
+    ui.DetailBody.append(data, actions, node('p', 'muted tiny', voice.previewAssetId ? '预览来自已登记的音频资产。' : '没有现成预览。点击试读将回填文字，确认发送后才会生成音频。'));
     ui.DetailFavoriteBtn.hidden = false;
     ui.DetailFavoriteBtn.disabled = pendingFavorites.has(voice.voiceRef);
     ui.DetailFavoriteBtn.textContent = voice.favorite ? '♥ 已收藏 · 取消收藏' : '♡ 收藏音色';
@@ -286,16 +315,15 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
   }
 
   async function refresh() {
-    const modelRef = ui.ModelSelect.value;
-    if (!modelRef || refreshing || loading || catalog?.status === 'running') return;
+    if (refreshing || loading || catalog?.status === 'running') return;
     const generation = epoch;
     refreshing = true;
-    feedback('正在查询供应商音色，请稍候…');
+    feedback('正在重新读取本机数据库音色…');
     renderControls();
     try {
-      const result = await refreshAudioVoices(modelRef, { signal: requests.signal });
+      const result = await refreshAudioVoices({ signal: requests.signal });
       if (generation !== epoch) return;
-      feedback('同步完成，共获取 ' + result.count + ' 个音色。');
+      feedback('本地目录已更新，共读取 ' + result.count + ' 个音色。');
     } catch (error) {
       if (generation !== epoch) return;
       feedback('刷新失败：' + errorText(error), true);
@@ -313,7 +341,7 @@ export function createAudioWorkspace({ onConfigure, onLogin }) {
     detailSequence++;
     requests.abort();
     requests = new AbortController();
-    models = []; items = []; catalog = null; cursor = null;
+    models = []; items = []; total = 0; catalog = null; cursor = null;
     loaded = false; loading = false; refreshing = false;
     modelError = null; listError = null; selectedVoice = null;
     filters = {};
