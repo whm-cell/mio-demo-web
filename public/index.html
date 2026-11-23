@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mio 对话与 AI 生图工作台</title>
+    <title>Mio 创作工作台 · 音频与对话</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -13,10 +13,19 @@
           <div class="brand-mark" aria-hidden="true">M</div>
           <div>
             <h1 class="brand-title">Mio Demo</h1>
-            <p class="brand-subtitle">多轮对话 · 视觉理解 · 图片生成</p>
+            <p class="brand-subtitle">对话、图像与声音的创作空间</p>
             <a class="small" href="/materials.html">素材库验收台 →</a>
           </div>
         </header>
+
+        <nav class="workspace-nav" aria-label="创作模块">
+          <button id="openAudioBtn" class="workspace-nav-btn active" type="button" aria-current="page">
+            <span aria-hidden="true">♫</span> 对话与音频
+          </button>
+          <button id="openChatBtn" class="workspace-nav-btn" type="button">
+            <span aria-hidden="true">✧</span> 对话与生图
+          </button>
+        </nav>
 
         <!-- Backend Switcher -->
         <section class="panel" aria-labelledby="panel-backend-title">
@@ -167,7 +176,8 @@
 
           <div id="providerEmptyHint" class="muted small">登录后加载当前用户的动态模型目录。</div>
 
-          <div id="providerLoadedBox" class="stack hidden">
+          <p id="audioProviderSummary" class="muted small" data-audio-only>登录后选择对话模型与配音模型，开始声音创作。</p>
+          <div id="providerLoadedBox" class="stack hidden" data-chat-only>
             <label class="field">
               <span class="field-label">对话模型（Chat）</span>
               <select id="chatModelSelect"></select>
@@ -184,8 +194,14 @@
           </div>
         </section>
 
+        <section class="panel panel-grow audio-conversation-panel" data-audio-only aria-labelledby="audioChatSidebarTitle">
+          <label class="field"><span class="field-label">对话模型 · 用于新会话</span><select id="audioChatModel"></select></label>
+          <div class="panel-head"><h2 id="audioChatSidebarTitle" class="panel-title">音频会话</h2><button id="audioChatNewBtn" class="btn btn-primary btn-xs" type="button">+ 新建会话</button></div>
+          <ul id="audioChatConversations" class="conv-list"></ul><p id="audioChatEmptyConversations" class="muted small">暂无音频会话，发送消息即可开始。</p>
+        </section>
+
         <!-- Conversation List -->
-        <section class="panel panel-grow" aria-labelledby="panel-conv-title">
+        <section class="panel panel-grow" data-chat-only aria-labelledby="panel-conv-title">
           <div class="panel-head">
             <h2 id="panel-conv-title" class="panel-title">会话列表</h2>
             <button id="newConversationBtn" class="btn btn-primary btn-xs" type="button">+ 新建会话</button>
@@ -195,7 +211,7 @@
         </section>
       </aside>
 
-      <main class="workspace" aria-label="对话工作区">
+      <main id="chatWorkspace" class="workspace hidden" aria-label="对话工作区">
         <header class="workspace-header">
           <div class="workspace-meta">
             <div class="workspace-title-row">
@@ -261,7 +277,85 @@
           </form>
         </footer>
       </main>
+
+      <main id="audioWorkspace" class="workspace audio-chat-workspace" aria-labelledby="audioTitle">
+        <header class="workspace-header">
+          <div class="workspace-meta"><div class="workspace-title-row"><h2 id="audioTitle" class="workspace-title">对话与音频</h2><span id="audioChatStreamStatus" class="pill pill-muted">选择会话开始</span></div><p id="audioChatConversationId" class="mono tiny muted">把文字、想法变成可以听见的作品。</p></div>
+          <div class="workspace-actions"><button id="audioChatLibraryBtn" class="btn btn-secondary btn-sm" type="button">♫ 选择音色</button><button id="audioChatStopBtn" class="btn btn-danger btn-sm hidden" type="button">停止回复</button></div>
+        </header>
+        <div id="audioGlobalNotice" class="notice hidden" role="status"></div>
+        <div id="audioChatFeedback" class="notice hidden" role="status"></div>
+        <section id="audioChatTimeline" class="timeline audio-chat-timeline" aria-live="polite" aria-label="音频消息与任务时间线"></section>
+        <footer class="composer-shell audio-composer-shell">
+          <div class="audio-composer-top"><div class="segmented audio-mode-tabs" role="group" aria-label="音频创作方式"><button id="audioChatTtsBtn" type="button" class="seg-btn active" aria-pressed="true">文字配音</button><button id="audioChatCloneBtn" type="button" class="seg-btn" aria-pressed="false">声音复刻</button></div><span id="audioChatVoiceLabel" class="muted small">尚未选择音色</span></div>
+          <div id="audioChatReadiness" class="audio-readiness muted small" role="status"></div>
+          <div id="audioChatTtsControls" class="audio-parameter-grid">
+            <label class="field audio-generation-model"><span class="field-label">配音模型</span><select id="audioChatTtsModel"></select></label>
+            <label class="field"><span class="field-label">语速</span><input id="audioChatSpeed" type="number" step="0.05" inputmode="decimal" /></label>
+            <label class="field"><span class="field-label">音量</span><input id="audioChatVolume" type="number" step="0.1" inputmode="decimal" /></label>
+            <label class="field"><span class="field-label">声调</span><input id="audioChatPitch" type="number" step="1" inputmode="decimal" /></label>
+            <label class="field"><span class="field-label">格式</span><select id="audioChatFormat"></select></label>
+          </div>
+          <div id="audioChatCloneControls" class="audio-clone-controls hidden">
+            <label class="field"><span class="field-label">复刻模型</span><select id="audioChatCloneModel"></select></label>
+            <label class="field"><span class="field-label">音色名称</span><input id="audioChatCloneName" maxlength="100" placeholder="为你的声音起个名字" /></label>
+            <label class="field audio-sample-picker"><span id="audioChatSampleLimits" class="field-label">声音样本 · MP3 / WAV / M4A，≤20 MiB，10–300 秒</span><input id="audioChatSampleFile" type="file" accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4" /></label>
+            <div class="audio-sample-status"><span id="audioChatSampleStatus" class="muted small" role="status">还未上传样本</span><button id="audioChatClearSampleBtn" class="btn-link small hidden" type="button">移除样本</button></div>
+            <label class="field audio-clone-audition"><span class="field-label">试听正文 · 最多 1000 字</span><textarea id="audioChatAudition" rows="2" placeholder="你好，这是我的专属声音。愿每一个想法，都能被听见。"></textarea></label>
+            <label class="audio-sample-authorization"><input id="audioChatSampleAuthorized" type="checkbox" /> 我确认有权使用这份样本，并授权本次声音复刻。</label>
+          </div>
+          <div class="preset-bar" aria-label="音频创作预设"><span class="muted tiny">试着说：</span><button id="audioChatPresetNarration" class="chip" type="button">给这段文字配音</button><button id="audioChatPresetRewrite" class="chip" type="button">帮我润色口播稿</button><button id="audioChatPresetSpeed" class="chip" type="button">语速慢一点</button></div>
+          <form id="audioChatForm" class="composer-form"><div class="composer-input-row"><textarea id="audioChatInput" rows="3" aria-label="音频创作消息" placeholder="描述配音需求，或粘贴要朗读的正文。Enter 发送，Shift+Enter 换行。"></textarea><button id="audioChatSendBtn" class="btn btn-primary send-btn" type="submit">发送</button></div></form>
+          <p class="audio-composer-note muted tiny">提交后可在卡片中查看状态；停止回复只停止当前对话，音频任务可单独取消。</p>
+        </footer>
+      </main>
     </div>
+
+    <dialog id="audioLibraryDialog" class="modal audio-library-modal" aria-labelledby="voiceLibraryTitle"><div class="modal-card"><div class="modal-head"><h3>选择适合这段故事的声音</h3><button id="audioChatCloseLibraryBtn" type="button" class="btn-icon" aria-label="关闭音色面板">✕</button></div>
+          <section class="audio-library" aria-labelledby="voiceLibraryTitle">
+            <div class="library-heading">
+              <div><h3 id="voiceLibraryTitle">音色库 <span id="audioVoiceCount" class="muted small"></span></h3><p class="muted small">音色保存在当前账号下，收藏随账号保留。</p></div>
+              <button id="audioReloadBtn" class="btn btn-secondary btn-sm" type="button">↻ 重新读取</button>
+            </div>
+
+            <div id="audioLoginHint" class="audio-callout"><strong>登录，开启你的声音收藏</strong><p>在左侧登录当前环境的账号，即可查看音色与收藏。</p><button id="audioLoginBtn" type="button" class="btn btn-primary btn-sm">前往登录</button></div>
+
+            <div id="audioSignedIn" class="hidden">
+              <div class="audio-model-row">
+                <label class="field"><span class="field-label">当前配音模型</span><select id="audioModelSelect" aria-describedby="audioRefreshHint"></select></label>
+                <button id="audioRefreshBtn" class="btn btn-accent" type="button">重新读取本地音色</button>
+              </div>
+              <p id="audioRefreshHint" class="muted tiny">音色目录来自本机数据库；重新读取不会调用 OneLink 音色查询接口，也不会生成或复刻音频。</p>
+              <div id="audioModelHint" class="audio-callout hidden"><p id="audioModelHintText"></p><button id="audioConfigureBtn" type="button" class="btn btn-secondary btn-sm">配置 / 测试 Key</button></div>
+
+              <div class="audio-catalog-row" role="status"><span id="audioCatalogStatus" class="pill pill-muted">尚未读取</span><span id="audioCatalogTime" class="muted tiny"></span></div>
+              <p id="audioCatalogWarning" class="warning-text hidden"></p>
+              <p id="audioFeedback" class="audio-feedback hidden" role="status"></p>
+
+              <form id="audioFilterForm" class="audio-filters" role="search" aria-label="筛选音色">
+                <label class="field audio-search"><span class="field-label">搜索音色</span><input id="audioSearch" type="text" placeholder="输入音色名称或描述" autocomplete="off" /></label>
+                <label class="field"><span class="field-label">音色来源</span><select id="audioSource"><option value="">全部来源</option><option value="system">系统音色</option><option value="voice_cloning">复刻音色</option><option value="voice_generation">生成音色</option></select></label>
+                <label class="audio-favorite-filter"><input id="audioFavoriteOnly" type="checkbox" /> 只看收藏</label>
+                <button id="audioSearchBtn" class="btn btn-primary" type="submit">搜索</button>
+                <button id="audioClearFiltersBtn" class="btn-link small" type="button">重置</button>
+              </form>
+
+              <div id="audioLoading" class="audio-loading hidden" role="status"><span class="audio-spinner" aria-hidden="true"></span> 正在读取音色目录…</div>
+              <div id="audioError" class="audio-callout audio-error hidden" role="alert"><strong id="audioErrorTitle">音色目录暂时不可用</strong><p id="audioErrorText"></p><button id="audioRetryBtn" class="btn btn-secondary btn-sm" type="button">重试读取</button></div>
+              <div id="audioEmpty" class="audio-empty hidden"><span class="empty-wave" aria-hidden="true">∿</span><h4 id="audioEmptyTitle">你的音色库，等待第一种声音</h4><p id="audioEmptyText" class="muted small"></p></div>
+              <div id="audioVoiceGrid" class="audio-voice-grid" aria-label="音色列表"></div>
+              <div class="audio-list-footer"><span id="audioListSummary" class="muted tiny" aria-live="polite"></span><button id="audioLoadMoreBtn" class="btn btn-secondary btn-sm hidden" type="button">加载更多音色</button></div>
+            </div>
+          </section>
+<p class="audio-scope-note">没有预览的音色可点「试读一段」，确认后发送生成试听。</p></div></dialog>
+
+    <dialog id="audioVoiceDialog" class="modal audio-detail-modal" aria-labelledby="audioDetailTitle">
+      <div class="modal-card">
+        <div class="modal-head"><h3 id="audioDetailTitle">音色详情</h3><button id="audioCloseDetailBtn" class="btn-icon" type="button" aria-label="关闭音色详情">✕</button></div>
+        <div id="audioDetailBody" class="stack"></div>
+        <div class="audio-detail-actions"><button id="audioDetailFavoriteBtn" class="btn btn-accent" type="button">收藏音色</button></div>
+      </div>
+    </dialog>
 
     <!-- OneLink Provider Modal -->
     <dialog id="providerModal" class="modal" aria-labelledby="providerModalTitle">
@@ -279,7 +373,7 @@
               <input
                 id="providerApiKeyInput"
                 type="password"
-                autocomplete="off"
+                autocomplete="new-password"
                 placeholder="输入 sk-... 密钥"
                 required
               />

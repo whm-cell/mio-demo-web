@@ -18,7 +18,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const demoRoot = resolve(__dirname, '..');
 const apifoxRoot = resolve(demoRoot, '../mio-apifox');
 const mioRoot = resolve(demoRoot, '../mio');
-const samplePngPath = join(apifoxRoot, 'fixtures/sample.png');
+const samplePngPath = existsSync(join(apifoxRoot, 'fixtures/sample.png')) ? join(apifoxRoot, 'fixtures/sample.png') : join(__dirname, 'fixtures/sample.png');
 
 const requireFromMio = createRequire(join(mioRoot, 'package.json'));
 const { Client } = requireFromMio('pg');
@@ -1034,6 +1034,7 @@ function createMockDomEnv() {
       this.listeners = new Map();
       this.children = [];
       this.parentNode = null;
+      this.open = false;
       this.contentWindow = null;
       this.offsetWidth = 0;
       this.offsetHeight = 0;
@@ -1082,6 +1083,15 @@ function createMockDomEnv() {
       return this.attributes.get(k) ?? null;
     }
 
+    removeAttribute(k) {
+      this.attributes.delete(k);
+    }
+
+    reset() {
+      this.value = '';
+      this.checked = false;
+    }
+
     addEventListener(type, handler) {
       if (!this.listeners.has(type)) this.listeners.set(type, []);
       this.listeners.get(type).push(handler);
@@ -1109,18 +1119,49 @@ function createMockDomEnv() {
       this.focused = true;
     }
 
+    get firstChild() {
+      return this.children[0] || null;
+    }
+
+    remove() {
+      if (!this.parentNode) return;
+      const siblings = this.parentNode.children;
+      const index = siblings.indexOf(this);
+      if (index >= 0) siblings.splice(index, 1);
+      this.parentNode = null;
+    }
+
+    insertBefore(node, before) {
+      node.remove();
+      const index = this.children.indexOf(before);
+      this.children.splice(index < 0 ? this.children.length : index, 0, node);
+      node.parentNode = this;
+    }
+
+    showModal() {
+      this.open = true;
+    }
+
+    close() {
+      if (!this.open) return;
+      this.open = false;
+      for (const handler of this.listeners.get('close') || []) handler({ target: this });
+    }
+
     append(...nodes) {
       for (const n of nodes) {
         if (!n) continue;
         if (n.nodeType === 11) {
-          for (const child of n.children) {
-            child.parentNode = this;
+          for (const child of [...n.children]) {
+            child.remove();
             this.children.push(child);
+            child.parentNode = this;
           }
           n.children = [];
         } else {
-          n.parentNode = this;
+          n.remove();
           this.children.push(n);
+          n.parentNode = this;
         }
       }
     }
@@ -1138,28 +1179,37 @@ function createMockDomEnv() {
     }
 
     replaceChildren(...nodes) {
-      for (const c of this.children) {
-        c.parentNode = null;
-      }
+      for (const child of this.children) child.parentNode = null;
       this.children = [];
       this.append(...nodes);
     }
 
     querySelector(selector) {
-      const tagMatch = /^[a-z]+$/i.exec(selector);
-      if (tagMatch) {
-        const expectedTag = selector.toUpperCase();
-        return findAll(this, (n) => n !== this && n.tagName === expectedTag)[0] ?? null;
-      }
-      const scriptMatch = /^script\[src="([^"]+)"\]$/i.exec(selector);
-      if (scriptMatch) {
-        const expectedSrc = scriptMatch[1];
-        return (
-          findAll(this, (n) => n !== this && n.tagName === 'SCRIPT' && n.src === expectedSrc)[0] ??
-          null
-        );
-      }
-      return null;
+      return this.querySelectorAll(selector)[0] || null;
+    }
+
+    querySelectorAll(selector) {
+      const parts = String(selector || '')
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const matches = (node) => {
+        if (node === this) return false;
+        return parts.some((part) => {
+          if (part.startsWith('.')) {
+            return node.classList?.contains(part.slice(1));
+          }
+          const scriptMatch = /^script\[src="([^"]+)"\]$/i.exec(part);
+          if (scriptMatch) {
+            return node.tagName === 'SCRIPT' && node.src === scriptMatch[1];
+          }
+          if (/^[a-z]+$/i.test(part)) {
+            return node.tagName === part.toUpperCase();
+          }
+          return false;
+        });
+      };
+      return findAll(this, matches);
     }
   }
 
@@ -1187,6 +1237,7 @@ function createMockDomEnv() {
 
   const documentMock = {
     head,
+    body: new MockElement('body'),
     getElementById(id) {
       if (!byId.has(id)) {
         byId.set(id, new MockElement('div', id));

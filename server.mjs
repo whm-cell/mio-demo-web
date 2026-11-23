@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = resolve(__dirname, 'public');
 const APIFOX_DIR = resolve(__dirname, '../mio-apifox');
-const SANDBOX_SCRIPT = join(APIFOX_DIR, 'scripts/start-mock-sandbox.mjs');
+const LEGACY_SANDBOX_SCRIPT = join(APIFOX_DIR, 'scripts/start-mock-sandbox.mjs');
+const SANDBOX_SCRIPT = existsSync(LEGACY_SANDBOX_SCRIPT) ? LEGACY_SANDBOX_SCRIPT : join(__dirname, 'tests/fixtures/demo-sandbox.mjs');
 const SANDBOX_VARS_PATH = join(APIFOX_DIR, 'sandbox-vars.example.json');
 
 const HOST = '127.0.0.1';
@@ -64,7 +65,7 @@ function parsePort(raw, fallback) {
 function loadSandboxMeta() {
   if (!existsSync(SANDBOX_VARS_PATH)) {
     return {
-      sandboxAccount: null,
+      sandboxAccount: existsSync(LEGACY_SANDBOX_SCRIPT) ? null : { email: 'audio@example.test', password: 'synthetic-test-password' },
       recommendedModels: {
         chat: 'deepseek-v4.1-flash',
         image: 'doubao-seedream-4.0',
@@ -89,7 +90,7 @@ function loadSandboxMeta() {
     };
   } catch {
     return {
-      sandboxAccount: null,
+      sandboxAccount: existsSync(LEGACY_SANDBOX_SCRIPT) ? null : { email: 'audio@example.test', password: 'synthetic-test-password' },
       recommendedModels: {
         chat: 'deepseek-v4.1-flash',
         image: 'doubao-seedream-4.0',
@@ -309,7 +310,7 @@ async function ensureSandboxStarted() {
   }
 
   const child = spawn(process.execPath, [SANDBOX_SCRIPT], {
-    cwd: APIFOX_DIR,
+    cwd: dirname(SANDBOX_SCRIPT),
     env: { ...process.env, MIO_SANDBOX_PORT: String(SANDBOX_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
