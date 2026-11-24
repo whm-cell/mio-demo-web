@@ -13,6 +13,7 @@ import {
   rewriteSetCookie,
   validateUploadTarget,
 } from '../server.mjs';
+import { buildVideoConversationCard } from '../public/video-conversation-card.js';
 import { descriptorFor, descriptorOptions } from '../public/video-capabilities.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -318,6 +319,168 @@ test('video capability parameters map model audio settings to a selectable field
   const descriptor = descriptorFor({ audioSettings: ['auto', 'origin'] }, 'audioSetting');
   assert.deepEqual(descriptorOptions(descriptor), ['auto', 'origin']);
   assert.deepEqual(descriptorOptions(descriptorFor({ ratios: ['16:9'] }, 'ratio')), ['16:9']);
+});
+
+test('video workspace disables submit when the selected model capability is unavailable', async () => {
+  const env = createMockDomEnv();
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+    Option: globalThis.Option,
+    fetch: globalThis.fetch,
+  };
+  const modelRef = 'onelink:model:pending-video';
+  const requests = [];
+  let postCount = 0;
+  globalThis.document = env.documentMock;
+  globalThis.window = env.windowMock;
+  globalThis.window.location.hash = '#video';
+  globalThis.Option = class {
+    constructor(text, value) {
+      this.textContent = text;
+      this.value = value;
+      this.disabled = false;
+      this.parentNode = null;
+    }
+
+    remove() {
+      if (!this.parentNode) return;
+      const options = this.parentNode.children;
+      const index = options.indexOf(this);
+      if (index >= 0) options.splice(index, 1);
+      this.parentNode = null;
+    }
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push([String(url), options.method || 'GET']);
+    if (url === '/api/v1/providers/onelink/models?category=video') {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              modelRef,
+              modelId: 'pending-video',
+              name: 'Pending video',
+              video: { runnable: false, unavailableReason: 'ADAPTER_PENDING' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (String(url).startsWith('/api/v1/compute/video-capabilities/')) {
+      return new Response(
+        JSON.stringify({
+          modelRef,
+          capabilitiesVersion: 'caps-v1',
+          available: false,
+          unavailableReason: 'ADAPTER_PENDING',
+          modes: [{ mode: 'text_to_video', supported: false }],
+          cancellation: { supported: false },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/v1/compute/videos' && options.method === 'POST') postCount += 1;
+    throw new Error(`Unexpected video UI request: ${url}`);
+  };
+
+  try {
+    await import(`../public/video.js?video-unavailable-${Date.now()}`);
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (document.getElementById('videoAvailability').textContent === '不可用') break;
+      await delay(5);
+    }
+    assert.equal(document.getElementById('videoModelSelect').value, modelRef);
+    assert.equal(
+      document.getElementById('videoAvailability').textContent,
+      '不可用',
+      `capability fetch did not settle; requests=${JSON.stringify(requests)}; badge=${document.getElementById('videoAuthBadge').textContent}; notice=${document.getElementById('videoNotice').textContent}; error=${document.getElementById('videoCapabilityError').textContent}; json=${document.getElementById('videoCapabilityJson').textContent}; summary=${document.getElementById('videoModelSummary').textContent}`,
+    );
+    assert.match(document.getElementById('videoCapabilityError').textContent, /ADAPTER_PENDING/);
+    assert.equal(document.getElementById('videoModeSelect').disabled, true);
+    assert.equal(document.getElementById('videoSubmitBtn').disabled, true);
+    await document.getElementById('videoSubmitForm').dispatch('submit', {
+      preventDefault() {},
+    });
+    assert.equal(postCount, 0);
+  } finally {
+    if (previous.document === undefined) delete globalThis.document;
+    else globalThis.document = previous.document;
+    if (previous.window === undefined) delete globalThis.window;
+    else globalThis.window = previous.window;
+    if (previous.Option === undefined) delete globalThis.Option;
+    else globalThis.Option = previous.Option;
+    globalThis.fetch = previous.fetch;
+  }
+});
+
+test('video conversation card plays a ready private asset and preserves output details', async () => {
+  const env = createMockDomEnv();
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+    fetch: globalThis.fetch,
+  };
+  const assetId = '00000000-0000-4000-8000-000000000004';
+  globalThis.document = env.documentMock;
+  globalThis.window = env.windowMock;
+  globalThis.fetch = async (url) => {
+    assert.equal(url, `/api/v1/assets/${assetId}`);
+    return new Response(
+      JSON.stringify({
+        assetId,
+        status: 'ready',
+        contentType: 'video/mp4',
+        downloadUrl: 'https://private-cdn.example.test/signed/video.mp4',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  try {
+    const card = buildVideoConversationCard(
+      'get_video_job',
+      {
+        jobId: '00000000-0000-4000-8000-000000000003',
+        status: 'completed',
+        mode: 'text_to_video',
+        modelRef: 'onelink:model:vega-1-5-pro',
+        createdAt: '2026-11-24T00:00:00.000Z',
+        outputs: [
+          {
+            index: 0,
+            assetId,
+            status: 'registered',
+            width: 1280,
+            height: 720,
+            durationSeconds: 4,
+            hasAudio: false,
+          },
+        ],
+      },
+      true,
+    );
+    let video;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      video = env.findAll(card, (node) => node.tagName === 'VIDEO')[0];
+      if (video) break;
+      await delay(5);
+    }
+    assert.ok(video, 'completed video asset should render a player');
+    assert.equal(video.src, 'https://private-cdn.example.test/signed/video.mp4');
+    assert.equal(video.controls, true);
+    assert.match(env.collectText(card), /1280×720/);
+    assert.match(env.collectText(card), /4s/);
+    assert.match(env.collectText(card), /无音轨/);
+    assert.match(env.collectText(card), /实时事件/);
+  } finally {
+    if (previous.document === undefined) delete globalThis.document;
+    else globalThis.document = previous.document;
+    if (previous.window === undefined) delete globalThis.window;
+    else globalThis.window = previous.window;
+    globalThis.fetch = previous.fetch;
+  }
 });
 
 test(
@@ -1128,6 +1291,15 @@ function createMockDomEnv() {
 
     get firstChild() {
       return this.children[0] || null;
+    }
+
+    get options() {
+      return this.children;
+    }
+
+    add(option) {
+      this.children.push(option);
+      option.parentNode = this;
     }
 
     remove() {
