@@ -139,6 +139,30 @@ export function listOnelinkModels() {
   return requestJson('/api/v1/providers/onelink/models');
 }
 
+export function listVideoModels() {
+  return requestJson('/api/v1/providers/onelink/models?category=video');
+}
+
+export function getVideoCapabilities(modelRef) {
+  return requestJson(`/api/v1/compute/video-capabilities/${encodeURIComponent(modelRef)}`);
+}
+
+export function createVideoJob(input) {
+  return requestJson('/api/v1/compute/videos', { method: 'POST', json: input });
+}
+
+export function listVideoJobs(cursor) {
+  const query = new URLSearchParams();
+  if (cursor) query.set('cursor', cursor);
+  const encoded = query.toString();
+  const suffix = encoded ? `?${encoded}` : '';
+  return requestJson(`/api/v1/compute/videos${suffix}`);
+}
+
+export function getVideoJob(jobId) {
+  return requestJson(`/api/v1/compute/videos/${encodeURIComponent(jobId)}`);
+}
+
 export function listConversations(limit = 50, workspace) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (workspace) query.set('workspace', workspace);

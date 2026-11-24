@@ -12,6 +12,7 @@ import {
   getSession,
   listConversations,
   listOnelinkModels,
+  listVideoModels,
   normalizeImageAssetIds,
   openConversationEvents,
   pollWechatQrSession,
@@ -26,6 +27,7 @@ import {
   uploadImageAsset,
 } from './api.js';
 import { createAudioChat } from './audio-chat.js';
+import { buildVideoConversationCard } from './video-conversation-card.js';
 
 const NON_TERMINAL_JOB_STATUSES = new Set(['accepted', 'submitted', 'processing', 'materializing']);
 const NON_TERMINAL_STATUS_ORDER = {
@@ -86,6 +88,9 @@ const state = {
   authTab: 'signin',
   provider: null,
   models: [],
+  videoModels: [],
+  videoModelsError: null,
+  studioMode: 'chat',
   selectedChatModelRef: null,
   conversations: [],
   activeConversationId: null,
@@ -98,6 +103,7 @@ const state = {
   eventSource: null,
   jobPollTimers: new Map(),
   jobs: new Map(),
+  videoJobs: new Map(),
   assetCache: new Map(),
   assetInflight: new Map(),
   attachments: [],
@@ -244,15 +250,61 @@ function syncAudioContext() {
 
 function setWorkspace(name) {
   const audio = name === 'audio';
+  const videoChat = name === 'video-chat';
+  const image = name === 'image';
+  const chat = name === 'chat' || image || videoChat;
+  const videoWorkbench = name === 'video';
+  const studioMode = audio ? 'audio' : videoChat ? 'video' : image ? 'image' : 'chat';
+  const modeMeta = {
+    chat: {
+      label: '自由对话',
+      placeholder: '输入消息，和 Mio 一起梳理想法…',
+    },
+    image: {
+      label: '图片创作',
+      placeholder: '描述想生成的画面，也可以上传参考图…',
+    },
+    audio: {
+      label: '音频创作',
+      placeholder: '描述配音需求，或粘贴要朗读的正文…',
+    },
+    video: {
+      label: '视频创作',
+      placeholder: '描述故事、主体动作、镜头与节奏…',
+    },
+  };
+
+  if (!videoWorkbench) state.studioMode = studioMode;
   document.body.dataset.workspace = name;
-  document.getElementById('chatWorkspace').classList.toggle('hidden', audio);
+  document.body.dataset.creationMode = studioMode;
+  document.getElementById('studioWorkspace').classList.toggle('hidden', videoWorkbench);
+  document.getElementById('chatWorkspace').classList.toggle('hidden', !chat);
   document.getElementById('audioWorkspace').classList.toggle('hidden', !audio);
-  for (const [id, selected] of [['openAudioBtn', audio], ['openChatBtn', !audio]]) {
+  document.getElementById('videoWorkspace')?.classList.toggle('hidden', !videoWorkbench);
+
+  const studioButton = document.getElementById('openStudioBtn');
+  studioButton.classList.toggle('active', !videoWorkbench);
+  if (!videoWorkbench) studioButton.setAttribute('aria-current', 'page');
+  else studioButton.removeAttribute('aria-current');
+
+  for (const [id, mode] of [
+    ['studioChatModeBtn', 'chat'],
+    ['studioImageModeBtn', 'image'],
+    ['studioAudioModeBtn', 'audio'],
+    ['studioVideoModeBtn', 'video'],
+  ]) {
     const button = document.getElementById(id);
+    const selected = studioMode === mode;
     button.classList.toggle('active', selected);
-    if (selected) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
   }
+
+  document.getElementById('studioModeSummary').textContent = modeMeta[studioMode].label;
+  if (el.composerInput) el.composerInput.placeholder = modeMeta[studioMode].placeholder;
+  const audioInput = document.getElementById('audioChatInput');
+  if (audioInput) audioInput.placeholder = modeMeta.audio.placeholder;
+  document.getElementById('videoChatBanner').classList.toggle('hidden', !videoChat);
   audioWorkspace?.activate(audio);
 }
 
@@ -325,6 +377,7 @@ function closeConversationResources() {
   state.reconcilePromise = null;
   state.reconcileQueued = false;
   state.jobs.clear();
+  state.videoJobs.clear();
   setSseStatus('未连接实时流', 'muted');
 }
 
@@ -390,10 +443,42 @@ function mergeJobView(prev, next) {
 }
 
 function resolveMergedToolName(prevTool, nextTool) {
+  if (prevTool === 'submit_video_job' || nextTool === 'submit_video_job') {
+    return 'submit_video_job';
+  }
   if (prevTool === 'submit_image_job' || nextTool === 'submit_image_job') {
     return 'submit_image_job';
   }
   return prevTool || nextTool || 'tool';
+}
+
+function mergeVideoJobView(prev, next) {
+  if (!next || typeof next !== 'object') return prev;
+  if (!prev) return { ...next };
+  const prevTerminal = !NON_TERMINAL_JOB_STATUSES.has(prev.status);
+  const nextTerminal = !NON_TERMINAL_JOB_STATUSES.has(next.status);
+  if (prevTerminal && !nextTerminal) return prev;
+  const keepPrevStatus =
+    !prevTerminal &&
+    !nextTerminal &&
+    (NON_TERMINAL_STATUS_ORDER[prev.status] ?? -1) >
+      (NON_TERMINAL_STATUS_ORDER[next.status] ?? -1);
+  return {
+    ...prev,
+    ...next,
+    status: keepPrevStatus ? prev.status : next.status,
+    errorCode: next.errorCode !== undefined ? next.errorCode : prev.errorCode,
+    outputs: next.outputs?.length ? next.outputs : prev.outputs || [],
+  };
+}
+
+function isVideoToolName(toolName) {
+  return toolName === 'submit_video_job' || toolName === 'get_video_job';
+}
+
+function registerVideoToolJob(job) {
+  if (!job?.jobId) return;
+  state.videoJobs.set(job.jobId, mergeVideoJobView(state.videoJobs.get(job.jobId), job));
 }
 
 function extractJobAssetIds(job) {
@@ -1265,6 +1350,29 @@ function renderModels() {
 
   const runnableChat = state.models.filter((item) => item.runnable);
   const runnableImage = state.models.filter((item) => item.image?.runnable);
+  const runnableVideo = state.videoModels.filter((item) => item.video?.runnable);
+  const videoList = document.getElementById('videoModelsList');
+  document.getElementById('videoModelsCount').textContent = `${runnableVideo.length} 个可用 / ${state.videoModels.length} 个已发现`;
+  videoList.replaceChildren();
+  if (state.videoModelsError || state.videoModels.length === 0) {
+    const li = document.createElement('li');
+    li.className = 'muted tiny';
+    li.textContent = state.videoModelsError ? '视频目录读取失败，请检查连接后重试。' : '暂无已分类的视频模型；请检查目录及视频路由配置。';
+    videoList.append(li);
+  } else {
+    for (const item of state.videoModels) {
+      const li = document.createElement('li');
+      li.className = 'mini-item';
+      const name = document.createElement('span');
+      name.className = 'mono truncate';
+      name.textContent = item.name || item.modelId;
+      const status = document.createElement('span');
+      status.className = `pill ${item.video?.runnable ? 'pill-primary' : 'pill-muted'}`;
+      status.textContent = item.video?.runnable ? '可用' : (item.video?.unavailableReason || '暂不可用');
+      li.append(name, status);
+      videoList.append(li);
+    }
+  }
 
   el.providerEmptyHint.classList.add('hidden');
   el.providerLoadedBox.classList.remove('hidden');
@@ -1494,6 +1602,7 @@ function createAssetThumbnailEl(assetId, compact = false) {
 }
 
 function buildToolCardElement(toolName, rawJob, isLive = false) {
+  if (isVideoToolName(toolName)) return buildVideoConversationCard(toolName, rawJob, isLive);
   const job = mergeJobView(rawJob, state.jobs.get(rawJob?.jobId)) || rawJob;
   const row = document.createElement('div');
   row.className = 'msg-row msg-tool';
@@ -1616,11 +1725,15 @@ function collectMergedToolMap() {
     const prev = byJobId.get(jobId);
     if (prev) {
       prev.tool = resolveMergedToolName(prev.tool, toolName);
-      prev.job = mergeJobView(prev.job, rawJob);
+      prev.job = isVideoToolName(toolName)
+        ? mergeVideoJobView(prev.job, rawJob)
+        : mergeJobView(prev.job, rawJob);
     } else {
       byJobId.set(jobId, {
         tool: toolName,
-        job: mergeJobView(null, rawJob),
+        job: isVideoToolName(toolName)
+          ? mergeVideoJobView(null, rawJob)
+          : mergeJobView(null, rawJob),
         isLive,
       });
     }
@@ -1641,9 +1754,13 @@ function collectMergedToolMap() {
   }
 
   for (const [jobId, entry] of byJobId.entries()) {
-    const storeJob = state.jobs.get(jobId);
+    const storeJob = isVideoToolName(entry.tool)
+      ? state.videoJobs.get(jobId)
+      : state.jobs.get(jobId);
     if (storeJob) {
-      entry.job = mergeJobView(entry.job, storeJob);
+      entry.job = isVideoToolName(entry.tool)
+        ? mergeVideoJobView(entry.job, storeJob)
+        : mergeJobView(entry.job, storeJob);
     }
   }
 
@@ -1939,7 +2056,8 @@ async function reconcileIncrementalHistory(conversationId) {
               }
             }
             if (item.role === 'tool' && item.job) {
-              registerToolJob(item.job);
+              if (isVideoToolName(item.tool)) registerVideoToolJob(item.job);
+              else registerToolJob(item.job);
             }
             if (item.role === 'user' && state.activeTurn?.pendingUserText === item.text) {
               state.activeTurn.pendingUserText = null;
@@ -2059,7 +2177,8 @@ function connectConversationSse(conversationId) {
       const data = JSON.parse(ev.data);
       const turn = ensureTurn(data.requestId);
       if (turn && data.job) {
-        registerToolJob(data.job);
+        if (isVideoToolName(data.tool)) registerVideoToolJob(data.job);
+        else registerToolJob(data.job);
         const jobId = data.job.jobId;
         const existingIdx = jobId
           ? turn.liveTools.findIndex((t) => t.job?.jobId === jobId)
@@ -2069,12 +2188,16 @@ function connectConversationSse(conversationId) {
           turn.liveTools[existingIdx] = {
             ...existing,
             tool: resolveMergedToolName(existing.tool, data.tool),
-            job: mergeJobView(existing.job, data.job),
+            job: isVideoToolName(data.tool)
+              ? mergeVideoJobView(existing.job, data.job)
+              : mergeJobView(existing.job, data.job),
           };
         } else {
           turn.liveTools.push({
             tool: data.tool,
-            job: mergeJobView(null, data.job),
+            job: isVideoToolName(data.tool)
+              ? mergeVideoJobView(null, data.job)
+              : mergeJobView(null, data.job),
           });
         }
         renderTimeline();
@@ -2164,20 +2287,27 @@ async function refreshProviderAndModels() {
   if (!state.me) {
     state.provider = null;
     state.models = [];
+    state.videoModels = [];
+    state.videoModelsError = null;
     renderModels();
     syncAudioContext();
     return;
   }
   try {
-    const [provider, catalog] = await Promise.all([
+    const [provider, catalog, videoCatalog] = await Promise.all([
       getOnelinkProvider().catch(() => null),
       listOnelinkModels().catch(() => ({ provider: null, items: [] })),
+      listVideoModels().then((value) => ({ value }), (error) => ({ error })),
     ]);
     state.provider = catalog?.provider ?? provider;
     state.models = Array.isArray(catalog?.items) ? catalog.items : [];
+    state.videoModels = Array.isArray(videoCatalog.value?.items) ? videoCatalog.value.items : [];
+    state.videoModelsError = videoCatalog.error || null;
   } catch {
     state.provider = null;
     state.models = [];
+    state.videoModels = [];
+    state.videoModelsError = true;
   }
   renderModels();
   syncAudioContext();
@@ -2257,10 +2387,33 @@ function bindEvents() {
   if (eventsBound) return;
   eventsBound = true;
 
-  document.getElementById('openAudioBtn').addEventListener('click', () => { window.location.hash = 'audio'; });
-  document.getElementById('openChatBtn').addEventListener('click', () => { window.location.hash = 'chat'; });
-  window.addEventListener('hashchange', () => setWorkspace(window.location.hash === '#chat' ? 'chat' : 'audio'));
-  setWorkspace(window.location.hash === '#chat' ? 'chat' : 'audio');
+  const studioRoute = (mode) => `#studio/${mode}`;
+  document.getElementById('openStudioBtn').addEventListener('click', () => {
+    window.location.hash = studioRoute(state.studioMode || 'chat');
+  });
+  for (const [id, mode] of [
+    ['studioChatModeBtn', 'chat'],
+    ['studioImageModeBtn', 'image'],
+    ['studioAudioModeBtn', 'audio'],
+    ['studioVideoModeBtn', 'video'],
+  ]) {
+    document.getElementById(id).addEventListener('click', () => {
+      window.location.hash = studioRoute(mode);
+    });
+  }
+  document.getElementById('videoChatStartBtn').addEventListener('click', () => { el.newConversationBtn.click(); });
+  document.getElementById('videoTaskWorkbenchBtn').addEventListener('click', () => { window.location.hash = '#video'; });
+  document.getElementById('videoWorkbenchBackBtn').addEventListener('click', () => { window.location.hash = studioRoute('video'); });
+  const workspaceFromHash = () => {
+    const hash = window.location.hash;
+    if (hash === '#studio/audio' || hash === '#audio') return 'audio';
+    if (hash === '#studio/image' || hash === '#chat') return 'image';
+    if (hash === '#studio/video' || hash === '#video-chat') return 'video-chat';
+    if (hash === '#video') return 'video';
+    return 'chat';
+  };
+  window.addEventListener('hashchange', () => setWorkspace(workspaceFromHash()));
+  setWorkspace(workspaceFromHash());
 
   const switchMode = async (mode, message) => {
     audioWorkspace?.reset();
@@ -2490,7 +2643,11 @@ function bindEvents() {
   });
 
   el.presetChatBtn.addEventListener('click', () => {
-    el.composerInput.value = '请用一句话回复：Mio 对话链路联通正常。';
+    el.composerInput.value = '我有一个还不完整的创意，请先用三个问题帮我把目标、受众和表达方式梳理清楚。';
+    el.composerInput.focus();
+  });
+  document.getElementById('presetVideoBtn').addEventListener('click', () => {
+    el.composerInput.value = '请查询当前可用的视频模型，帮我构思一段简短镜头，并在提交前与我确认。';
     el.composerInput.focus();
   });
 
@@ -2696,6 +2853,7 @@ export {
   parseWechatAuthorizationUrl,
   registerToolJob,
   renderAuth,
+  renderModels,
   renderTimeline,
   renderWechatQr,
   resolveMergedToolName,

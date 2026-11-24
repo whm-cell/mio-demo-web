@@ -13,6 +13,7 @@ import {
   rewriteSetCookie,
   validateUploadTarget,
 } from '../server.mjs';
+import { descriptorFor, descriptorOptions } from '../public/video-capabilities.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const demoRoot = resolve(__dirname, '..');
@@ -311,6 +312,12 @@ test('resolveUpstreamOriginHeader handles GET/HEAD, MIO_PUBLIC_ORIGIN, HTTPS/non
   );
   // Local POST without Origin or forwarded proto falls back to upstreamOrigin
   assert.equal(resolveUpstreamOriginHeader({}, 'POST', upstream, ''), upstream);
+});
+
+test('video capability parameters map model audio settings to a selectable field', () => {
+  const descriptor = descriptorFor({ audioSettings: ['auto', 'origin'] }, 'audioSetting');
+  assert.deepEqual(descriptorOptions(descriptor), ['auto', 'origin']);
+  assert.deepEqual(descriptorOptions(descriptorFor({ ratios: ['16:9'] }, 'ratio')), ['16:9']);
 });
 
 test(
@@ -1280,6 +1287,9 @@ function createMockDomEnv() {
         fn(event);
       }
     },
+    dispatchHashChange() {
+      for (const fn of windowListeners.get('hashchange') || []) fn();
+    },
   };
 
   class MockMutationObserver {
@@ -1422,6 +1432,95 @@ describe('public/app.js tool card deduplication and follow-up helpers', () => {
     globalThis.EventSource = env.MockEventSource;
     globalThis.MutationObserver = env.MockMutationObserver;
     app = await import('../public/app.js');
+  });
+
+  test('unified studio switches creation modes and keeps the advanced video workbench secondary', async () => {
+    app.bindEvents();
+
+    await document.getElementById('studioChatModeBtn').click();
+    assert.equal(window.location.hash, '#studio/chat');
+    window.dispatchHashChange();
+    assert.equal(document.body.dataset.workspace, 'chat');
+    assert.equal(document.getElementById('studioWorkspace').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('chatWorkspace').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('audioWorkspace').classList.contains('hidden'), true);
+    assert.equal(document.getElementById('studioChatModeBtn').classList.contains('active'), true);
+
+    await document.getElementById('studioImageModeBtn').click();
+    assert.equal(window.location.hash, '#studio/image');
+    window.dispatchHashChange();
+    assert.equal(document.body.dataset.workspace, 'image');
+    assert.equal(document.getElementById('chatWorkspace').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('studioImageModeBtn').classList.contains('active'), true);
+
+    await document.getElementById('studioAudioModeBtn').click();
+    assert.equal(window.location.hash, '#studio/audio');
+    window.dispatchHashChange();
+    assert.equal(document.body.dataset.workspace, 'audio');
+    assert.equal(document.getElementById('chatWorkspace').classList.contains('hidden'), true);
+    assert.equal(document.getElementById('audioWorkspace').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('studioAudioModeBtn').classList.contains('active'), true);
+
+    await document.getElementById('studioVideoModeBtn').click();
+    assert.equal(window.location.hash, '#studio/video');
+    window.dispatchHashChange();
+    assert.equal(document.body.dataset.workspace, 'video-chat');
+    assert.equal(document.getElementById('chatWorkspace').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('audioWorkspace').classList.contains('hidden'), true);
+    assert.equal(document.getElementById('videoChatBanner').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('studioVideoModeBtn').classList.contains('active'), true);
+
+    await document.getElementById('videoTaskWorkbenchBtn').click();
+    assert.equal(window.location.hash, '#video');
+    window.dispatchHashChange();
+    assert.equal(document.body.dataset.workspace, 'video');
+    assert.equal(document.getElementById('studioWorkspace').classList.contains('hidden'), true);
+    assert.equal(document.getElementById('videoChatBanner').classList.contains('hidden'), true);
+    assert.equal(document.getElementById('videoWorkspace').classList.contains('hidden'), false);
+
+    await document.getElementById('videoWorkbenchBackBtn').click();
+    assert.equal(window.location.hash, '#studio/video');
+    window.dispatchHashChange();
+    assert.equal(document.body.dataset.workspace, 'video-chat');
+    assert.equal(document.getElementById('studioWorkspace').classList.contains('hidden'), false);
+    assert.equal(document.getElementById('videoWorkspace').classList.contains('hidden'), true);
+    assert.equal(document.getElementById('openStudioBtn').classList.contains('active'), true);
+  });
+
+  test('legacy workspace hashes resolve inside the unified studio', () => {
+    for (const [hash, workspace] of [
+      ['#chat', 'image'],
+      ['#audio', 'audio'],
+      ['#video-chat', 'video-chat'],
+    ]) {
+      window.location.hash = hash;
+      window.dispatchHashChange();
+      assert.equal(document.body.dataset.workspace, workspace);
+      assert.equal(document.getElementById('studioWorkspace').classList.contains('hidden'), false);
+    }
+  });
+
+  test('video model list displays discovered and unavailable models separately from images', () => {
+    resetAppForTest();
+    app.state.videoModels = [
+      {
+        modelId: 'video-example',
+        video: { runnable: false, unavailableReason: 'ADAPTER_PENDING' },
+      },
+      { modelId: 'video-ready', video: { runnable: true } },
+    ];
+    app.state.videoModelsError = null;
+    app.renderModels();
+    assert.equal(document.getElementById('videoModelsCount').textContent, '1 个可用 / 2 个已发现');
+    const text = env.collectText(document.getElementById('videoModelsList'));
+    assert.match(text, /video-example/);
+    assert.match(text, /ADAPTER_PENDING/);
+    assert.match(text, /video-ready/);
+    assert.doesNotMatch(text, /seedream/i);
+    app.state.videoModels = [];
+    app.state.videoModelsError = true;
+    app.renderModels();
+    assert.match(env.collectText(document.getElementById('videoModelsList')), /读取失败/);
   });
 
   test.after(() => {
