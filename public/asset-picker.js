@@ -11,9 +11,13 @@ export function getAssetPicker(doc = document) {
   return picker;
 }
 const logicalKey = (item) =>
-  item.historyId ? `history:${item.historyId}` : `file:${item.libraryItemId}`;
+  item.materialId
+    ? `material:${item.materialId}`
+    : item.historyId
+      ? `history:${item.historyId}`
+      : `file:${item.libraryItemId}`;
 const mediaType = (item) =>
-  item.mediaType || (item.contentType || "").split("/")[0];
+  item.assetType || item.mediaType || (item.contentType || "").split("/")[0];
 const nameFor = (item) => item.displayName || item.name || "未命名";
 const sizeFor = (item) => item.original?.sizeBytes ?? item.size ?? 0;
 
@@ -28,6 +32,7 @@ export function createAssetPicker({
     open: false,
     source: "history",
     folderId: null,
+    groupId: null,
     q: "",
     cursor: null,
     items: [],
@@ -58,6 +63,7 @@ export function createAssetPicker({
   function eligible(item) {
     return (
       item.kind !== "folder" &&
+      (!item.materialId || item.state === "active") &&
       settings.mediaTypes.includes(mediaType(item)) &&
       mediaType(item) === el("Media").value &&
       (!settings.maxBytes || sizeFor(item) <= settings.maxBytes) &&
@@ -75,15 +81,21 @@ export function createAssetPicker({
       : `使用所选素材（${state.selected.size}/${settings.max}）`;
     el("More").hidden = !state.cursor;
     el("More").disabled = state.loading || state.confirming;
-    el("History").disabled = el("Library").disabled = state.confirming;
+    el("History").disabled =
+      el("Library").disabled =
+      el("Materials").disabled =
+        state.confirming;
     el("Media").disabled = state.loading || state.confirming;
     el("SearchInput").disabled = state.confirming;
     el("SearchButton").disabled = state.loading || state.confirming;
-    for (const type of ["history", "library"])
-      el(type === "history" ? "History" : "Library").setAttribute(
-        "aria-selected",
-        String(state.source === type),
-      );
+    for (const type of ["history", "library", "materials"])
+      el(
+        type === "history"
+          ? "History"
+          : type === "library"
+            ? "Library"
+            : "Materials",
+      ).setAttribute("aria-selected", String(state.source === type));
     el("Search").hidden = state.source !== "library";
     el("Selected").replaceChildren();
     el("Selected").hidden = !state.selected.size;
@@ -101,7 +113,16 @@ export function createAssetPicker({
     el("Grid").replaceChildren();
     for (const item of state.items) {
       const row = node("div", undefined, "asset-picker-row");
-      if (item.kind === "folder") {
+      if (state.source === "materials" && !item.materialId) {
+        const group = button("▱ " + item.name, () => {
+          state.groupId = item.groupId;
+          void load();
+        });
+        group.disabled =
+          item.state !== "ready" ||
+          !["verified", "not_applicable"].includes(item.authStatus);
+        row.append(group, node("small", ` ${item.state} · ${item.authStatus}`));
+      } else if (item.kind === "folder") {
         row.append(
           button("▱ " + item.name, () => {
             state.folderId = item.folderId;
@@ -136,7 +157,9 @@ export function createAssetPicker({
           node("span", nameFor(item)),
           node(
             "small",
-            `${mediaType(item) || "未知类型"} · ${sizeFor(item)} B${eligible(item) ? "" : " · 不符合本次选材要求"}`,
+            item.materialId
+              ? `认证图片 · ${item.state}${eligible(item) ? "" : " · 暂不可选，请在素材库更新状态"}`
+              : `${mediaType(item) || "未知类型"} · ${sizeFor(item)} B${eligible(item) ? "" : " · 不符合本次选材要求"}`,
           ),
         );
         if (state.q && item.breadcrumbs)
@@ -198,6 +221,10 @@ export function createAssetPicker({
           { ...input, mediaType: el("Media").value || null },
           { signal },
         );
+      else if (state.source === "materials")
+        page = state.groupId
+          ? await api.materials(state.groupId, input, { signal })
+          : await api.groups(input, { signal });
       else
         page = await (state.q
           ? api.search({ ...input, q: state.q }, { signal })
@@ -207,6 +234,13 @@ export function createAssetPicker({
       state.cursor = page.nextCursor;
       const crumbs = el("Crumbs");
       crumbs.replaceChildren();
+      if (state.source === "materials" && state.groupId)
+        crumbs.append(
+          button("← 全部认证素材组", () => {
+            state.groupId = null;
+            void load();
+          }),
+        );
       if (state.source === "library") {
         crumbs.append(
           button("我的资产", () => {
@@ -258,6 +292,25 @@ export function createAssetPicker({
       // Resolve every logical source again: deleted or unavailable entries reject the whole selection.
       const result = await Promise.all(
         selected.map(async (item) => {
+          if (item.materialId) {
+            const [material, group] = await Promise.all([
+              api.material(item.materialId, { signal }),
+              api.group(item.groupId, { signal }),
+            ]);
+            if (
+              material.state !== "active" ||
+              material.groupId !== group.groupId ||
+              group.state !== "ready" ||
+              !["verified", "not_applicable"].includes(group.authStatus)
+            )
+              throw new Error("认证素材或素材组已失效，请刷新后重新选择。");
+            return {
+              materialId: material.materialId,
+              source: { kind: "material", materialId: material.materialId },
+              filename: nameFor(material),
+              contentType: "image/*",
+            };
+          }
           const source = sourceFor(item),
             ticket = await api.resolve(source, { signal });
           const type = (ticket.contentType || "").split("/")[0];
@@ -302,11 +355,13 @@ export function createAssetPicker({
   for (const [id, source] of [
     ["History", "history"],
     ["Library", "library"],
+    ["Materials", "materials"],
   ])
     el(id).addEventListener("click", () => {
       if (state.confirming) return;
       state.source = source;
       state.folderId = null;
+      state.groupId = null;
       state.q = "";
       el("SearchInput").value = "";
       void load();
@@ -366,11 +421,13 @@ export function createAssetPicker({
       state.open = true;
       state.source = "history";
       state.folderId = null;
+      state.groupId = null;
       state.q = "";
       state.selected.clear();
       state.loading = false;
       state.confirming = false;
       operation = new AbortController();
+      el("Materials").hidden = !settings.materials;
       el("Title").textContent = settings.title;
       el("SearchInput").value = "";
       el("Media").replaceChildren(

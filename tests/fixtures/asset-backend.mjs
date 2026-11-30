@@ -243,6 +243,7 @@ export async function createAssetBackend({
         objects,
         identity,
         origin,
+        materials,
       });
       resources.push(video);
     }

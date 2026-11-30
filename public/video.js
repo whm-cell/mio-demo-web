@@ -116,6 +116,16 @@ function modelLabel(model) {
 }
 
 function formatError(error) {
+  const materialMessages = {
+    MATERIAL_NOT_ACTIVE:
+      "认证素材或素材组已失效、不可用或正在同步，请刷新素材状态后重新选择。",
+    MATERIAL_REFERENCE_CONFLICT:
+      "认证素材在提交期间发生变化，请刷新后重新选择。",
+    MATERIAL_BUSY: "认证素材正在处理，请稍后刷新重试。",
+    RESOURCE_IN_USE: "认证素材正被任务占用，请查询任务状态后再操作。",
+  };
+  if (materialMessages[error?.code])
+    return `${materialMessages[error.code]} [${error.code}]`;
   const code = typeof error?.code === "string" ? ` [${error.code}]` : "";
   const requestId =
     typeof error?.requestId === "string"

@@ -29,6 +29,7 @@ import {
 import { createAudioChat } from './audio-chat.js';
 import { getAssetPicker } from './asset-picker.js';
 import { createAssetLibrary } from './asset-library.js';
+import { createDramaWorkspace } from './drama.js';
 import { buildVideoConversationCard } from './video-conversation-card.js';
 
 const NON_TERMINAL_JOB_STATUSES = new Set(['accepted', 'submitted', 'processing', 'materializing']);
@@ -232,6 +233,12 @@ const mediaPicker = typeof document === 'undefined' ? null : getAssetPicker(docu
 const assetWorkspace = typeof document === 'undefined' ? null : createAssetLibrary({
   onLogin: () => { el.authEmailInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.authEmailInput.focus({ preventScroll: true }); },
 });
+const dramaWorkspace = typeof document === 'undefined' ? null : createDramaWorkspace({
+  root: document.getElementById('dramaWorkspace'),
+  document,
+  picker: mediaPicker,
+  getContext: () => ({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode }),
+}).mount();
 const audioWorkspace = typeof document === 'undefined' ? null : createAudioChat({
   getContext: () => ({ userId: state.me?.userId, mode: state.config?.mode, providerRevision: state.provider?.revision, catalogVersion: state.provider?.catalog?.version }),
   onConfigure: () => el.openProviderModalBtn.click(),
@@ -244,6 +251,7 @@ const audioWorkspace = typeof document === 'undefined' ? null : createAudioChat(
 function syncAudioContext() {
   mediaPicker?.setContext({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode });
   assetWorkspace?.setContext({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode });
+  dramaWorkspace?.setContext({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode });
   const providerSummary = document.getElementById('audioProviderSummary');
   providerSummary.textContent = !state.me ? '登录后开始音频对话、文字配音或声音复刻。'
     : state.provider?.hasKey ? 'OneLink Key 已配置。可分别选择对话模型、配音模型和音色。'
@@ -258,6 +266,7 @@ function syncAudioContext() {
 
 function setWorkspace(name) {
   const assets = name === 'assets';
+  const drama = name === 'drama';
   const audio = name === 'audio';
   const videoChat = name === 'video-chat';
   const image = name === 'image';
@@ -283,11 +292,17 @@ function setWorkspace(name) {
     },
   };
 
-  if (!videoWorkbench && !assets) state.studioMode = studioMode;
+  if (!videoWorkbench && !assets && !drama) state.studioMode = studioMode;
   document.body.dataset.workspace = name;
   document.body.dataset.creationMode = studioMode;
-  document.getElementById('studioWorkspace').classList.toggle('hidden', videoWorkbench || assets);
+  document.getElementById('studioWorkspace').classList.toggle('hidden', videoWorkbench || assets || drama);
   document.getElementById('assetWorkspace').classList.toggle('hidden', !assets);
+  document.getElementById('dramaWorkspace').classList.toggle('hidden', !drama);
+  const dramaButton = document.getElementById('openDramaBtn');
+  dramaButton.classList.toggle('active', drama);
+  if (drama) { dramaButton.setAttribute('aria-current', 'page'); dramaWorkspace?.activate(); }
+  else { dramaButton.removeAttribute('aria-current'); dramaWorkspace?.deactivate(); }
+
   const [assetPath, assetSearch = ''] = (window.location.hash || '').replace(/^#/, '').split('?');
   const [, assetTab = 'history', assetFolder] = assetPath.split('/');
   assetWorkspace?.activate(assets, assetTab, assetFolder || null, new URLSearchParams(assetSearch).get('item'));
@@ -299,8 +314,8 @@ function setWorkspace(name) {
   document.getElementById('videoWorkspace')?.classList.toggle('hidden', !videoWorkbench);
 
   const studioButton = document.getElementById('openStudioBtn');
-  studioButton.classList.toggle('active', !videoWorkbench && !assets);
-  if (!videoWorkbench && !assets) studioButton.setAttribute('aria-current', 'page');
+  studioButton.classList.toggle('active', !videoWorkbench && !assets && !drama);
+  if (!videoWorkbench && !assets && !drama) studioButton.setAttribute('aria-current', 'page');
   else studioButton.removeAttribute('aria-current');
 
   for (const [id, mode] of [
@@ -2409,6 +2424,7 @@ function bindEvents() {
     window.location.hash = studioRoute(state.studioMode || 'chat');
   });
   document.getElementById('openAssetsBtn').addEventListener('click', () => { window.location.hash = '#assets/history'; });
+  document.getElementById('openDramaBtn').addEventListener('click', () => { window.location.hash = '#drama'; });
   for (const [id, mode] of [
     ['studioChatModeBtn', 'chat'],
     ['studioImageModeBtn', 'image'],
@@ -2425,6 +2441,7 @@ function bindEvents() {
   const workspaceFromHash = () => {
     const hash = window.location.hash || '';
     if (hash === '#assets' || hash.startsWith('#assets/')) return 'assets';
+    if (hash === '#drama') return 'drama';
     if (hash === '#studio/audio' || hash === '#audio') return 'audio';
     if (hash === '#studio/image' || hash === '#chat') return 'image';
     if (hash === '#studio/video' || hash === '#video-chat') return 'video-chat';

@@ -20,7 +20,7 @@ const material = {
   state: "active",
   revision: 3,
 };
-async function setup(item = group, overrides = {}) {
+async function setup(item = group, overrides = {}, assetPicker) {
   const { document: doc } = createDomFixture();
   const calls = [];
   const api = {
@@ -41,7 +41,11 @@ async function setup(item = group, overrides = {}) {
     },
     ...overrides,
   };
-  const controller = createAssetLibrary({ document: doc, api });
+  const controller = createAssetLibrary({
+    document: doc,
+    api,
+    ...(assetPicker ? { assetPicker } : {}),
+  });
   controller.setContext({ userId: "owner", sessionId: "session", mode: "dev" });
   controller.activate(true, "seedance", item.materialId ? item.groupId : null);
   await tick();
@@ -60,6 +64,47 @@ async function setup(item = group, overrides = {}) {
   };
   return { doc, controller, calls, button, accept, upstream };
 }
+
+test("group import selects images and registers the stable asset in the selected group", async () => {
+  const registrations = [];
+  const { doc } = await setup(
+    material,
+    {
+      group: async () => group,
+      registerMaterial: async (...args) => {
+        registrations.push(args);
+        return { operation: { id: "op", state: "succeeded" } };
+      },
+    },
+    () => ({
+      open: async () => [{ assetId: "asset", filename: "sample.png" }],
+    }),
+  );
+  await doc.getElementById("assetImportGroup").click();
+  await tick();
+  assert.equal(registrations.length, 1);
+  assert.equal(registrations[0][0], "group");
+  assert.equal(registrations[0][1].assetId, "asset");
+  assert.equal(registrations[0][1].name, "sample.png");
+});
+
+test("group import rejects an unknown group before opening the picker", async () => {
+  let opened = false;
+  const { doc } = await setup(
+    material,
+    { group: async () => ({ ...group, state: "unknown" }) },
+    () => ({
+      open: async () => {
+        opened = true;
+        return [];
+      },
+    }),
+  );
+  await doc.getElementById("assetImportGroup").click();
+  await tick();
+  assert.equal(opened, false);
+  assert.match(doc.getElementById("assetStatus").textContent, /尚未就绪/);
+});
 
 test("material API uses local IDs, revision and exact scope contracts", async () => {
   const original = globalThis.fetch,

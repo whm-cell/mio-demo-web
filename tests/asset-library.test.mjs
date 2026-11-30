@@ -1113,11 +1113,28 @@ test("deletion capability defaults closed and failed discovery never enables the
   dom.document.getElementById("assetSelectAll").checked = true;
   await dom.document.getElementById("assetSelectAll").dispatch("change");
   assert.equal(dom.document.getElementById("assetDelete").disabled, true);
+  assert.match(dom.document.getElementById("assetPolicy").textContent, /无法确认删除功能状态/);
   await dom.document.getElementById("assetDelete").click();
   assert.equal(dom.document.getElementById("assetDialog").open, false);
   assert.ok(
     dom.document.getElementById("assetGrid").textContent.includes(file.name),
   );
+});
+
+test("disabled deletion capability is distinguished from discovery failure", async () => {
+  const dom = createDomFixture();
+  const controller = createAssetLibrary({
+    document: dom.document,
+    api: {
+      nodes: async () => ({ items: [file], nextCursor: null }),
+      capabilities: async () => ({ deletions: { personal: false }, recycle: { empty: false } }),
+    },
+  });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  assert.match(dom.document.getElementById("assetPolicy").textContent, /尚未开放删除/);
+  assert.equal(dom.document.getElementById("assetDelete").disabled, true);
 });
 
 test("deletion confirmation, uncertain retry and recycle restoration preserve the original identities", async () => {

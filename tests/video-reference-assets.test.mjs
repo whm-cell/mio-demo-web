@@ -49,6 +49,19 @@ function setup(mode = "full", overrides = {}) {
       sizeBytes: 12,
     },
   }));
+  const group = {
+    groupId: randomUUID(),
+    name: "认证组",
+    state: "ready",
+    authStatus: "verified",
+  };
+  const material = {
+    materialId: randomUUID(),
+    groupId: group.groupId,
+    name: "认证图片",
+    assetType: "image",
+    state: "active",
+  };
   const root = doc.createElement("div");
   const record = appendVideoAssetField({
     container: root,
@@ -66,7 +79,19 @@ function setup(mode = "full", overrides = {}) {
     const target = new URL(url, "https://fixture.invalid"),
       body = options.body ? JSON.parse(options.body) : null;
     let response;
-    if (target.pathname === "/api/v1/asset-history")
+    if (target.pathname === "/api/v1/materials/groups")
+      response = { items: [group], nextCursor: null };
+    else if (
+      target.pathname === `/api/v1/materials/groups/${group.groupId}/materials`
+    )
+      response = { items: [material], nextCursor: null };
+    else if (target.pathname === `/api/v1/materials/groups/${group.groupId}`)
+      response = group;
+    else if (
+      target.pathname === `/api/v1/materials/items/${material.materialId}`
+    )
+      response = material;
+    else if (target.pathname === "/api/v1/asset-history")
       response = {
         items: files.filter(
           (item) => item.mediaType === target.searchParams.get("mediaType"),
@@ -139,6 +164,8 @@ function setup(mode = "full", overrides = {}) {
     root,
     record,
     files,
+    group,
+    material,
     picker,
     buttons,
     choose,
@@ -255,5 +282,63 @@ test("published limits block additions and clear cancels stale picker results", 
     assert.throws(() => f.record.read(), /选择参考素材/);
   } finally {
     f.close();
+  }
+});
+
+test("certified image selection checks current state and submits only local material identity", async () => {
+  const f = setup("full", { materialImages: true });
+  try {
+    await f.buttons("选择图片")[0].click();
+    await tick();
+    assert.equal(f.doc.getElementById("assetPickerMaterials").hidden, false);
+    await f.doc.getElementById("assetPickerMaterials").click();
+    await tick();
+    await f.doc
+      .getElementById("assetPickerGrid")
+      .querySelector("button")
+      .click();
+    await tick();
+    const check = f.doc
+      .getElementById("assetPickerGrid")
+      .querySelector("input");
+    check.checked = true;
+    await check.dispatch("change");
+    f.material.state = "rejected";
+    await f.doc.getElementById("assetPickerAccept").click();
+    await tick();
+    assert.equal(f.picker.state.open, true);
+    assert.match(f.doc.getElementById("assetPickerStatus").textContent, /失效/);
+    f.material.state = "active";
+    await f.doc.getElementById("assetPickerAccept").click();
+    await tick();
+    const input = f.validate();
+    assert.deepEqual(input.parameters.references, [
+      {
+        materialId: f.material.materialId,
+        mediaType: "image",
+        role: "reference_image",
+      },
+    ]);
+    await createVideoJob(input);
+    assert.deepEqual(f.posts[0], input);
+    assert.doesNotMatch(JSON.stringify(input), /assetId|https:|upstream/);
+  } finally {
+    f.close();
+  }
+});
+
+test("certified selection is hidden outside explicitly supported full mode", async () => {
+  for (const [mode, overrides] of [
+    ["full", {}],
+    ["video_ref", { materialImages: true }],
+  ]) {
+    const f = setup(mode, overrides);
+    try {
+      await f.buttons("选择图片")[0].click();
+      await tick();
+      assert.equal(f.doc.getElementById("assetPickerMaterials").hidden, true);
+    } finally {
+      f.close();
+    }
   }
 });

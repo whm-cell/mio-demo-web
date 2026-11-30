@@ -72,6 +72,11 @@ export function appendVideoAssetField({
         title: "选择参考" + labels[type],
         mediaTypes: [type],
         max,
+        materials:
+          key === "references" &&
+          mode === "full" &&
+          type === "image" &&
+          parameters.materialImages === true,
       });
       if (!selected || version !== epoch || !root.isConnected) return;
       const added = selected.filter((item) => !items.has(logicalKey(item)));
@@ -242,7 +247,9 @@ export function appendVideoAssetField({
       )
         throw new Error("参考音频需要同时选择图片或视频。");
       return selected.map((item) => ({
-        assetId: item.assetId,
+        ...(item.materialId
+          ? { materialId: item.materialId }
+          : { assetId: item.assetId }),
         mediaType: mediaType(item),
         role: "reference_" + mediaType(item),
       }));

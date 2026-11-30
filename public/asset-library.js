@@ -1,5 +1,6 @@
 import { assetApi, sourceFor, putPersonalFile } from "./asset-api.js";
 import { safeMediaUrl, streamAssetZip } from "./asset-downloads.js";
+import { getAssetPicker } from "./asset-picker.js";
 
 const titles = {
   history: "生成历史",
@@ -50,6 +51,7 @@ export function createAssetLibrary({
   api = assetApi,
   onLogin = () => {},
   downloadFile = putPersonalFile,
+  assetPicker = () => getAssetPicker(doc),
 } = {}) {
   const el = (id) => doc.getElementById(id);
   const state = {
@@ -187,7 +189,9 @@ export function createAssetLibrary({
     el("assetDelete").title =
       state.deletions?.[state.tab === "history" ? "history" : "personal"] !==
       true
-        ? "完成引用保护验收并由后端开放后可用"
+        ? state.deletions == null
+          ? "无法确认删除功能状态，请刷新后重试"
+          : "当前环境尚未开放删除"
         : "移入回收站，30 天内可恢复";
     el("assetRestore").hidden = state.tab !== "recycle";
     el("assetPurge").hidden = el("assetEmpty").hidden = state.tab !== "recycle";
@@ -201,6 +205,7 @@ export function createAssetLibrary({
     el("assetNewFolder").disabled = el("assetUpload").disabled =
       !available || !!state.q;
     el("assetNewGroup").disabled = el("assetRealAuth").disabled = !available;
+    el("assetImportGroup").disabled = !available;
     for (const action of el("assetGrid").querySelectorAll("button"))
       if (action.dataset.materialAvailable !== undefined)
         action.disabled =
@@ -221,20 +226,25 @@ export function createAssetLibrary({
     el("assetLibraryButtons").hidden = state.tab !== "library";
     el("assetMaterialButtons").hidden = el("assetGroupFilters").hidden =
       state.tab !== "seedance";
+    el("assetImportGroup").hidden = state.tab !== "seedance" || !state.groupId;
     el("assetSelection").hidden = state.tab === "seedance";
     el("assetPolicy").hidden = !["history", "library", "recycle"].includes(
       state.tab,
     );
     el("assetPolicy").textContent =
       state.tab === "recycle"
-        ? state.recycle?.empty === true
-          ? "回收批次保留 30 天。彻底删除或清空后不可恢复；独立副本及作品引用继续保留。"
-          : "当前可恢复已有批次；彻底删除与清空待后端完成引用保护验收后开放。"
-        : state.deletions?.[
-              state.tab === "history" ? "history" : "personal"
-            ] === true
-          ? "删除后进入回收站，30 天内可恢复；已保存的独立副本与作品引用持续保留。"
-          : "普通删除待后端完成引用对账后开放；已保存的独立副本与作品引用持续保留。";
+        ? state.recycle == null
+          ? "无法确认回收站操作状态，请刷新后重试。"
+          : state.recycle.empty === true
+            ? "回收批次保留 30 天。彻底删除或清空后不可恢复；独立副本及作品引用继续保留。"
+            : "当前环境尚未开放彻底删除与清空。"
+        : state.deletions == null
+          ? "无法确认删除功能状态，请刷新后重试。"
+          : state.deletions?.[
+                state.tab === "history" ? "history" : "personal"
+              ] === true
+            ? "删除后进入回收站，30 天内可恢复；已保存的独立副本与作品引用持续保留。"
+            : "当前环境尚未开放删除。已保存的独立副本与作品引用继续保留。";
     updateActions();
     renderOperations();
   }
@@ -1901,16 +1911,80 @@ export function createAssetLibrary({
           : "已登记全部图片，请到认证素材组更新审核状态。",
     );
   }
+  async function importIntoGroup() {
+    const groupId = state.groupId,
+      context = state.contextKey;
+    if (!groupId || state.busy || !state.userId) return;
+    try {
+      const group = await api.group(groupId, options());
+      if (context !== state.contextKey || state.groupId !== groupId) return;
+      if (
+        group.state !== "ready" ||
+        (group.type === "real" && group.authStatus !== "verified")
+      ) {
+        notice("素材组尚未就绪，请先查询原操作或完成真人认证。", true);
+        return;
+      }
+      const selected = await assetPicker().open({
+        title: "选择要导入认证素材组的图片",
+        mediaTypes: ["image"],
+        max: 100,
+        maxBytes: 20 * 1024 * 1024,
+        contentTypes: ["image/jpeg", "image/png", "image/webp"],
+      });
+      if (
+        !selected?.length ||
+        context !== state.contextKey ||
+        state.groupId !== groupId ||
+        !state.active
+      )
+        return;
+      const inputs = selected.map((item) => ({
+        requestId: crypto.randomUUID(),
+        assetId: item.assetId,
+        name: [...(item.filename || "未命名")].slice(0, 100).join(""),
+      }));
+      await mutate(
+        async () => {
+          for (const input of inputs) {
+            const result = await api.registerMaterial(
+              groupId,
+              input,
+              options(),
+            );
+            await materialOperation(result);
+            if (result.operation?.state !== "succeeded") return "pending";
+          }
+          return "completed";
+        },
+        (value) =>
+          value === "pending"
+            ? "已保留原认证操作，请查询状态；后续图片尚未提交。"
+            : "已登记图片，请更新审核状态。",
+        { retryable: false },
+      );
+    } catch (error) {
+      if (context === state.contextKey && state.groupId === groupId)
+        showError(error);
+    }
+  }
   async function realAuth() {
     const input = {
       requestId: crypto.randomUUID(),
       source: "materials",
       returnTarget: "materials",
     };
-    const result = await mutate(
-      () => api.createAuth(input, options()),
-      "真人认证会话已创建，请打开认证页面扫码。",
-    );
+    const result = await mutate(async () => {
+      try {
+        return await api.createAuth(input, options());
+      } catch (error) {
+        if (error.code === "NOT_FOUND")
+          throw new Error(
+            "真人认证尚未配置可公开访问的 HTTPS 回调地址，请联系管理员配置后再试。",
+          );
+        throw error;
+      }
+    }, "真人认证会话已创建，请打开认证页面扫码。", { retryable: false });
     if (!result) return;
     rememberOperation(result, "auth");
     await showAuth(result);
@@ -2051,6 +2125,10 @@ export function createAssetLibrary({
   el("assetCanvas").addEventListener("click", () => void importCanvas());
   el("assetBrowseCanvases").addEventListener("click", browseCanvases);
   el("assetCertify").addEventListener("click", () => void certify());
+  el("assetImportGroup").addEventListener(
+    "click",
+    () => void importIntoGroup(),
+  );
   el("assetRetry").addEventListener("click", () => {
     const retry = state.retry;
     state.retry = null;

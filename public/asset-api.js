@@ -137,6 +137,10 @@ export const assetApi = {
       ["type", "cursor", "limit"],
       options,
     ),
+  group: (groupId, options) =>
+    requestJson(`/api/v1/materials/groups/${id(groupId)}`, options),
+  material: (materialId, options) =>
+    requestJson(`/api/v1/materials/items/${id(materialId)}`, options),
   createGroup: (input, options) =>
     post("/api/v1/materials/groups", input, options),
   renameMaterialGroup: (groupId, input, options) =>

@@ -31,6 +31,10 @@
             <span class="workspace-nav-icon" aria-hidden="true">▧</span>
             <span class="workspace-nav-copy"><strong>资产库</strong><small>历史 · 文件 · 认证 · 回收站</small></span>
           </button>
+          <button id="openDramaBtn" class="workspace-nav-btn" type="button">
+            <span class="workspace-nav-icon" aria-hidden="true">▤</span>
+            <span class="workspace-nav-copy"><strong>漫剧项目</strong><small>分集 · 主体 · 镜头素材</small></span>
+          </button>
         </nav>
 
         <!-- Backend Switcher -->
@@ -387,7 +391,7 @@
           <form id="assetSearchForm" class="asset-search" hidden><input id="assetSearch" type="search" aria-label="全库文件名搜索" placeholder="搜索整个个人库中的文件名" maxlength="255"/><button type="submit" class="btn btn-secondary btn-sm">搜索</button></form>
           <div id="assetLibraryButtons" class="asset-actions" hidden><button id="assetNewFolder" class="btn btn-secondary btn-sm" type="button">+ 文件夹</button><button id="assetUpload" class="btn btn-primary btn-sm" type="button">↑ 上传文件</button><input id="assetFileInput" type="file" accept=".jpg,.jpeg,.png,.mp4,.mp3" multiple hidden /></div>
           <label id="assetGroupFilters" class="asset-filters small" hidden>分组 <select id="assetGroupType"><option value="">全部</option><option value="real">真人</option><option value="aigc">AIGC</option></select></label>
-          <div id="assetMaterialButtons" class="asset-actions" hidden><button id="assetNewGroup" class="btn btn-secondary btn-sm" type="button">+ AIGC 素材组</button><button id="assetRealAuth" class="btn btn-primary btn-sm" type="button">真人扫码认证</button></div>
+          <div id="assetMaterialButtons" class="asset-actions" hidden><button id="assetImportGroup" class="btn btn-secondary btn-sm" type="button" hidden>从资产库导入图片</button><button id="assetNewGroup" class="btn btn-secondary btn-sm" type="button">+ AIGC 素材组</button><button id="assetRealAuth" class="btn btn-primary btn-sm" type="button">真人扫码认证</button></div>
         </div>
         <div id="assetBreadcrumbs" class="asset-crumbs" aria-label="当前位置"></div>
         <div id="assetSelection" class="asset-selection">
@@ -417,7 +421,9 @@
         <p class="asset-policy">本地上传支持 JPG / JPEG / PNG / MP4 / MP3，单文件最多 20 MiB。保存平台已有结果不受此限制。</p>
       </main>
 
-<main
+<main id="dramaWorkspace" class="workspace hidden" aria-label="漫剧项目"></main>
+
+      <main
         id="videoWorkspace"
         class="workspace video-workspace hidden"
         aria-label="视频后端联调"
@@ -661,7 +667,7 @@
     </dialog>
     <dialog id="assetPickerDialog" class="asset-dialog asset-picker-dialog" aria-labelledby="assetPickerTitle">
     <div class="asset-dialog-heading"><h3 id="assetPickerTitle">从资产库选择素材</h3><button id="assetPickerClose" type="button" class="btn-icon" aria-label="关闭素材选择器">✕</button></div>
-    <div class="asset-tabs" role="tablist" aria-label="素材来源"><button id="assetPickerHistory" type="button" role="tab" aria-selected="true">生成历史</button><button id="assetPickerLibrary" type="button" role="tab" aria-selected="false">我的资产</button></div>
+    <div class="asset-tabs" role="tablist" aria-label="素材来源"><button id="assetPickerHistory" type="button" role="tab" aria-selected="true">生成历史</button><button id="assetPickerLibrary" type="button" role="tab" aria-selected="false">我的资产</button><button id="assetPickerMaterials" type="button" role="tab" aria-selected="false" hidden>认证素材</button></div>
     <div class="asset-toolbar"><label class="small">媒体类型 <select id="assetPickerMedia" aria-label="选材媒体类型"></select></label><button id="assetPickerRefresh" type="button" class="btn btn-secondary btn-sm">刷新素材</button></div>
     <form id="assetPickerSearch" class="asset-search" hidden><input id="assetPickerSearchInput" type="search" maxlength="255" aria-label="搜索个人库素材" placeholder="搜索个人库文件名"/><button id="assetPickerSearchButton" type="submit" class="btn btn-secondary btn-sm">搜索</button></form>
     <div id="assetPickerCrumbs" class="asset-crumbs" aria-label="选材目录"></div>

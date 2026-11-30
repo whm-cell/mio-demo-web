@@ -33,6 +33,14 @@ export async function createFixtureMaterials({
     } else if (action === "GetAssetGroup") {
       missing = !groups.has(body.Id);
       result = { Id: body.Id, Name: groups.get(body.Id) };
+    } else if (action === "GetAsset") {
+      result = {
+        Id: body.Id,
+        GroupId: [...groups.keys()][0],
+        Status: "Active",
+        AssetType: "Image",
+        Name: "认证图片",
+      };
     } else if (action === "UpdateAssetGroup") {
       groups.set(body.Id, body.Name);
       result = { Id: body.Id };
@@ -66,5 +74,12 @@ export async function createFixtureMaterials({
     identity,
     [origin],
   );
-  return { handler, calls, groups, close: () => service.close() };
+  return {
+    handler,
+    calls,
+    groups,
+    service,
+    providerConfigId,
+    close: () => service.close(),
+  };
 }

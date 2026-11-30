@@ -8,6 +8,7 @@ export async function createFixtureVideo({
   objects,
   identity,
   origin,
+  materials,
 }) {
   await pool.query(
     (await load("src/generations/schema.ts")).generationSchemaSQL,
@@ -31,6 +32,7 @@ export async function createFixtureVideo({
     requiresResolution: false,
     referenceAudioRequiresVisual: true,
     referenceDurations: [4],
+    ...(materials ? { materialImages: true } : {}),
   };
   const modes = [
     "start_end",
@@ -57,14 +59,14 @@ export async function createFixtureVideo({
       cancellation: { supported: false },
     }),
     snapshotVideo: async () => ({
-      providerConfigId: randomUUID(),
+      providerConfigId: materials?.providerConfigId || randomUUID(),
       providerRevision: 1,
       credentialVersion: 1,
       catalogVersion: 1,
       adaptationVersion: 1,
       modelRef,
       modelKey: "fixture-video",
-      modelId: "isolated-video-input",
+      modelId: materials ? "doubao-seedance-2.0" : "isolated-video-input",
       profile: route.driver,
       route,
       credential: {},
@@ -85,6 +87,7 @@ export async function createFixtureVideo({
     () => provider,
     { wake() {} },
     resolver.snapshot,
+    materials?.service,
   );
   const handler = (
     await load("src/generations/video-http.ts")
@@ -95,7 +98,7 @@ export async function createFixtureVideo({
     model: {
       modelRef,
       name: "隔离视频输入验证（不调用供应商）",
-      modelId: "isolated-video-input",
+      modelId: materials ? "doubao-seedance-2.0" : "isolated-video-input",
       video: { runnable: true },
     },
     async close() {
