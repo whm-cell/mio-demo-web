@@ -1,0 +1,9 @@
+.work/
+
+.DS_Store
+*.log
+.workbuddy/
+.env
+.env.*
+!.env.example
+node_modules/

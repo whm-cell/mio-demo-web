@@ -135,3 +135,14 @@ DEMO_PORT=4321 MIO_DEV_ORIGIN=http://127.0.0.1:4322 node server.mjs --mode dev
 登录虚拟账号 `audio@example.test` / `synthetic-test-password`。该夹具生成的结果是可解码的 12 秒正弦波 WAV，用于验证播放和下载；不代表真实供应商配音或复刻验收。
 
 实际接入与验证边界见 [音频接入记录](docs/audio-integration.md)。
+
+## 统一资产库
+
+侧栏「资产库」进入 `#assets/history`，支持生成历史、我的资产、Seedance 认证素材库及回收站。已接入真实后端的目录整理、私有直传、保存副本、新画布导入、单文件下载、流式 ZIP 与已有回收批次恢复。运行方式、接口边界和验收结果见 [资产库接入记录](docs/asset-library-integration.md)。
+
+```sh
+npm run test:assets
+npm run test:assets:integration
+```
+
+批量 ZIP 需要浏览器支持本地文件流；真实后端还需启用个人库/画布并完成显式迁移与 COS CORS 配置。普通删除、彻底删除、清空及物理 GC 随后端引用对账单元推进，当前页面会说明可用范围。

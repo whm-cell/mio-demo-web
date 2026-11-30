@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson(url, options = {}) {
+export async function requestJson(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (options.json !== undefined && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');

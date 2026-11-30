@@ -27,6 +27,8 @@ import {
   uploadImageAsset,
 } from './api.js';
 import { createAudioChat } from './audio-chat.js';
+import { getAssetPicker } from './asset-picker.js';
+import { createAssetLibrary } from './asset-library.js';
 import { buildVideoConversationCard } from './video-conversation-card.js';
 
 const NON_TERMINAL_JOB_STATUSES = new Set(['accepted', 'submitted', 'processing', 'materializing']);
@@ -226,6 +228,10 @@ function collectDomElements() {
 }
 
 const el = collectDomElements();
+const mediaPicker = typeof document === 'undefined' ? null : getAssetPicker(document);
+const assetWorkspace = typeof document === 'undefined' ? null : createAssetLibrary({
+  onLogin: () => { el.authEmailInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.authEmailInput.focus({ preventScroll: true }); },
+});
 const audioWorkspace = typeof document === 'undefined' ? null : createAudioChat({
   getContext: () => ({ userId: state.me?.userId, mode: state.config?.mode, providerRevision: state.provider?.revision, catalogVersion: state.provider?.catalog?.version }),
   onConfigure: () => el.openProviderModalBtn.click(),
@@ -236,6 +242,8 @@ const audioWorkspace = typeof document === 'undefined' ? null : createAudioChat(
 });
 
 function syncAudioContext() {
+  mediaPicker?.setContext({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode });
+  assetWorkspace?.setContext({ userId: state.me?.userId, mode: state.config?.mode });
   const providerSummary = document.getElementById('audioProviderSummary');
   providerSummary.textContent = !state.me ? '登录后开始音频对话、文字配音或声音复刻。'
     : state.provider?.hasKey ? 'OneLink Key 已配置。可分别选择对话模型、配音模型和音色。'
@@ -249,6 +257,7 @@ function syncAudioContext() {
 }
 
 function setWorkspace(name) {
+  const assets = name === 'assets';
   const audio = name === 'audio';
   const videoChat = name === 'video-chat';
   const image = name === 'image';
@@ -274,17 +283,24 @@ function setWorkspace(name) {
     },
   };
 
-  if (!videoWorkbench) state.studioMode = studioMode;
+  if (!videoWorkbench && !assets) state.studioMode = studioMode;
   document.body.dataset.workspace = name;
   document.body.dataset.creationMode = studioMode;
-  document.getElementById('studioWorkspace').classList.toggle('hidden', videoWorkbench);
+  document.getElementById('studioWorkspace').classList.toggle('hidden', videoWorkbench || assets);
+  document.getElementById('assetWorkspace').classList.toggle('hidden', !assets);
+  const [assetPath, assetSearch = ''] = (window.location.hash || '').replace(/^#/, '').split('?');
+  const [, assetTab = 'history', assetFolder] = assetPath.split('/');
+  assetWorkspace?.activate(assets, assetTab, assetFolder || null, new URLSearchParams(assetSearch).get('item'));
+  const assetButton = document.getElementById('openAssetsBtn');
+  assetButton.classList.toggle('active', assets);
+  if (assets) assetButton.setAttribute('aria-current', 'page'); else assetButton.removeAttribute('aria-current');
   document.getElementById('chatWorkspace').classList.toggle('hidden', !chat);
   document.getElementById('audioWorkspace').classList.toggle('hidden', !audio);
   document.getElementById('videoWorkspace')?.classList.toggle('hidden', !videoWorkbench);
 
   const studioButton = document.getElementById('openStudioBtn');
-  studioButton.classList.toggle('active', !videoWorkbench);
-  if (!videoWorkbench) studioButton.setAttribute('aria-current', 'page');
+  studioButton.classList.toggle('active', !videoWorkbench && !assets);
+  if (!videoWorkbench && !assets) studioButton.setAttribute('aria-current', 'page');
   else studioButton.removeAttribute('aria-current');
 
   for (const [id, mode] of [
@@ -457,7 +473,7 @@ function mergeVideoJobView(prev, next) {
   if (!prev) return { ...next };
   const prevTerminal = !NON_TERMINAL_JOB_STATUSES.has(prev.status);
   const nextTerminal = !NON_TERMINAL_JOB_STATUSES.has(next.status);
-  if (prevTerminal && !nextTerminal) return prev;
+  if (prevTerminal && !nextTerminal && !(prev.status === 'materialization_failed' && next.status === 'materializing')) return prev;
   const keepPrevStatus =
     !prevTerminal &&
     !nextTerminal &&
@@ -1952,7 +1968,7 @@ function renderAttachments() {
   }
 }
 
-function attachAssetToComposer({ assetId, filename, previewUrl, objectUrl, source }) {
+function attachAssetToComposer({ assetId, filename, previewUrl, objectUrl, source, sourceIdentity }) {
   const normalized = normalizeImageAssetIds([assetId])[0];
   if (!normalized) return false;
   if (state.attachments.some((a) => a.assetId === normalized)) {
@@ -1968,6 +1984,7 @@ function attachAssetToComposer({ assetId, filename, previewUrl, objectUrl, sourc
     previewUrl: previewUrl || null,
     objectUrl: objectUrl || null,
     source,
+    sourceIdentity,
   });
   renderAttachments();
   return true;
@@ -2391,6 +2408,7 @@ function bindEvents() {
   document.getElementById('openStudioBtn').addEventListener('click', () => {
     window.location.hash = studioRoute(state.studioMode || 'chat');
   });
+  document.getElementById('openAssetsBtn').addEventListener('click', () => { window.location.hash = '#assets/history'; });
   for (const [id, mode] of [
     ['studioChatModeBtn', 'chat'],
     ['studioImageModeBtn', 'image'],
@@ -2405,7 +2423,8 @@ function bindEvents() {
   document.getElementById('videoTaskWorkbenchBtn').addEventListener('click', () => { window.location.hash = '#video'; });
   document.getElementById('videoWorkbenchBackBtn').addEventListener('click', () => { window.location.hash = studioRoute('video'); });
   const workspaceFromHash = () => {
-    const hash = window.location.hash;
+    const hash = window.location.hash || '';
+    if (hash === '#assets' || hash.startsWith('#assets/')) return 'assets';
     if (hash === '#studio/audio' || hash === '#audio') return 'audio';
     if (hash === '#studio/image' || hash === '#chat') return 'image';
     if (hash === '#studio/video' || hash === '#video-chat') return 'video-chat';
@@ -2574,6 +2593,18 @@ function bindEvents() {
     } finally {
       el.cancelTurnBtn.disabled = false;
     }
+  });
+
+  document.getElementById('imageAssetPickerBtn').addEventListener('click', async () => {
+    const max = 4 - state.attachments.length;
+    if (max < 1) { showNotice('最多只能附加 4 张图片。', 'warn'); return; }
+    const context = `${state.config?.mode}:${state.me?.userId}:${state.me?.sessionId}`;
+    try {
+      const items = await mediaPicker.open({ title: '选择参考图片', mediaTypes: ['image'], max,
+        maxBytes: MAX_VISION_BYTES, contentTypes: [...ALLOWED_IMAGE_TYPES] });
+      if (!items || context !== `${state.config?.mode}:${state.me?.userId}:${state.me?.sessionId}`) return;
+      for (const item of items) attachAssetToComposer({ ...item, source: 'library', sourceIdentity: item.source });
+    } catch (error) { showNotice(error.message || '选择素材失败。', 'warn'); }
   });
 
   el.imageFileInput.addEventListener('change', async () => {

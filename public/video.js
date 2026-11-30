@@ -6,6 +6,7 @@ import {
   listVideoJobs,
   listVideoModels,
 } from "./api.js";
+import { getAssetPicker } from "./asset-picker.js";
 import { descriptorFor, descriptorOptions } from "./video-capabilities.js";
 
 const MODE_LABELS = {
@@ -365,22 +366,45 @@ function appendField(container, key, descriptor, controls) {
 }
 
 function appendAssetIdField(container, key, controls) {
-  const labelText =
-    key === "firstFrame" ? "首帧图片 Asset ID" : "尾帧图片 Asset ID";
-  const wrapper = node("label", "field");
+  const labelText = key === "firstFrame" ? "首帧图片" : "尾帧图片";
+  const wrapper = node("div", "field");
   wrapper.append(node("span", "field-label", labelText));
   const input = document.createElement("input");
-  input.type = "text";
-  input.autocomplete = "off";
-  input.placeholder = "ready 图片资产 UUID";
+  input.type = "hidden";
   input.dataset.videoFrame = key;
-  input.required = true;
-  wrapper.append(input);
-  wrapper.append(
-    node("span", "video-field-help", "填入当前账号已有的 ready 图片 assetId。"),
-  );
+  const summary = node("span", "video-field-help", "尚未选择图片");
+  const choose = node("button", "btn btn-secondary btn-sm", "从资产库选择");
+  choose.type = "button";
+  const clear = node("button", "btn-link small", "移除");
+  clear.type = "button";
+  clear.hidden = true;
+  const record = { control: input, frame: true, source: null };
+  choose.addEventListener("click", async () => {
+    try {
+      const result = await getAssetPicker(document).open({
+        title: "选择" + labelText,
+        mediaTypes: ["image"],
+        max: 1,
+      });
+      if (!result || !wrapper.isConnected) return;
+      input.value = result[0].assetId;
+      record.source = result[0].source;
+      summary.textContent = result[0].filename;
+      clear.hidden = false;
+    } catch (error) {
+      showNotice(error.message || "选择图片失败。", "error");
+    }
+  });
+  record.clear = () => {
+    input.value = "";
+    record.source = null;
+    summary.textContent = "尚未选择图片";
+    clear.hidden = true;
+  };
+  clear.addEventListener("click", record.clear);
+  wrapper.append(input, summary, choose, clear);
   container.append(wrapper);
-  controls.set(key, { control: input, frame: true });
+  controls.set(key, record);
 }
 
 function appendJsonField(container, key, descriptor, controls) {
@@ -898,7 +922,7 @@ function readControlValue(key, record) {
   }
   if (record.frame) {
     const assetId = control.value.trim();
-    if (!assetId) throw new Error(`${key} 需要 ready 图片 assetId。`);
+    if (!assetId) throw new Error(`${key} 需要从资产库选择图片。`);
     return { assetId };
   }
   if (control.type === "checkbox") return control.checked;
@@ -1029,6 +1053,10 @@ function syncHashRoute() {
 }
 
 function bind() {
+  document.addEventListener("mio:asset-context-change", () => {
+    for (const record of el("videoModeFields")._videoControls?.values() || [])
+      if (record.frame) record.clear();
+  });
   window.addEventListener("hashchange", syncHashRoute);
   el("videoRefreshModelsBtn").addEventListener(
     "click",

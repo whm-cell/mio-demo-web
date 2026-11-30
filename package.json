@@ -8,6 +8,8 @@
     "start": "node ./server.mjs --with-sandbox",
     "start:proxy": "node ./server.mjs",
     "test": "node --test ./tests/demo-e2e.test.mjs",
-    "test:audio": "node --test ./tests/audio-api.test.mjs ./tests/audio-chat.test.mjs"
+    "test:audio": "node --test ./tests/audio-api.test.mjs ./tests/audio-chat.test.mjs",
+    "test:assets": "node --test ./tests/asset-library.test.mjs ./tests/asset-downloads.test.mjs ./tests/asset-picker.test.mjs ./tests/video-assets.test.mjs",
+    "test:assets:integration": "node --test ./tests/asset-integration.test.mjs"
   }
 }

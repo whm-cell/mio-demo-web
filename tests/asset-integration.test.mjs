@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createAssetBackend } from "./fixtures/asset-backend.mjs";
+import { assetApi, putPersonalFile } from "../public/asset-api.js";
+import { streamAssetZip } from "../public/asset-downloads.js";
+import { createAssetPicker } from "../public/asset-picker.js";
+import { createDomFixture } from "./fixtures/dom.mjs";
+
+async function loaded(picker) {
+  const until = Date.now() + 5000;
+  while (picker.state.loading && Date.now() < until)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(picker.state.loading, false, "picker request completed");
+}
+
+test("frontend clients and same-origin proxy drive real PG asset services, private bytes, canvas references and recycle restore", async () => {
+  const fixture = await createAssetBackend({ deletionsEnabled: true }),
+    originalFetch = globalThis.fetch;
+  let proxy,
+    base,
+    cookie = "";
+  const directory = await mkdtemp(join(tmpdir(), "mio-assets-integration-"));
+  try {
+    proxy = spawn(process.execPath, ["server.mjs", "--mode", "dev"], {
+      cwd: new URL("..", import.meta.url),
+      env: { ...process.env, DEMO_PORT: "0", MIO_DEV_ORIGIN: fixture.origin },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    await new Promise((resolve, reject) => {
+      let output = "";
+      const timer = setTimeout(
+        () => reject(new Error("proxy startup timeout")),
+        10000,
+      );
+      proxy.once("exit", () => reject(new Error("proxy exited")));
+      proxy.stdout.on("data", (chunk) => {
+        output += chunk;
+        for (const line of output.split("\n"))
+          try {
+            const value = JSON.parse(line);
+            if (value.status === "demo_ready") {
+              base = value.url;
+              clearTimeout(timer);
+              resolve();
+            }
+          } catch {}
+      });
+    });
+    globalThis.fetch = (path, options = {}) => {
+      const target = new URL(path, base);
+      return originalFetch(target, {
+        ...options,
+        headers: {
+          ...Object.fromEntries(new Headers(options.headers)),
+          ...(target.origin === base ? { cookie, origin: base } : {}),
+        },
+      });
+    };
+    const login = await fetch("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "audio@example.test",
+        password: "synthetic-test-password",
+      }),
+    });
+    cookie = login.headers.getSetCookie()[0].split(";")[0];
+    assert.deepEqual((await assetApi.capabilities()).deletions, {
+      history: true,
+      personal: true,
+      disabledReason: null,
+    });
+    const first = await assetApi.history({ limit: 30 });
+    assert.equal(first.items.length, 2);
+    assert.ok(first.items.every((item) => item.completedAt));
+    const png = first.items.find((item) => item.mediaType === "image"),
+      source = { kind: "generation_history", historyId: png.historyId };
+    const save = { requestId: randomUUID(), folderId: null, sources: [source] };
+    const saved = await assetApi.save(save),
+      replay = await assetApi.save(save);
+    assert.deepEqual(saved, replay);
+    const independent = await assetApi.save({
+      ...save,
+      requestId: randomUUID(),
+    });
+    assert.notEqual(
+      saved.items[0].libraryItemId,
+      independent.items[0].libraryItemId,
+    );
+    assert.equal(saved.items[0].assetId, independent.items[0].assetId);
+    const renamed = await assetApi.rename(saved.items[0], "独立中文.png");
+    const found = await assetApi.search({ q: "独立中文" });
+    assert.equal(found.items[0].libraryItemId, renamed.libraryItemId);
+    const folder = await assetApi.createFolder({
+      requestId: randomUUID(),
+      parentId: null,
+      name: "归档",
+    });
+    await assetApi.transfer("move", {
+      requestId: randomUUID(),
+      targetFolderId: folder.folderId,
+      items: [
+        {
+          kind: "file",
+          libraryItemId: renamed.libraryItemId,
+          revision: renamed.revision,
+        },
+      ],
+    });
+    const moved = await assetApi.nodes({ folderId: folder.folderId });
+    assert.equal(moved.items[0].libraryItemId, renamed.libraryItemId);
+    const located = await assetApi.location(renamed.libraryItemId, {
+      limit: 1,
+    });
+    assert.equal(located.locatedItemId, renamed.libraryItemId);
+    assert.equal(located.folder.folderId, folder.folderId);
+    assert.equal(located.items[0].libraryItemId, renamed.libraryItemId);
+    assert.deepEqual(
+      located.breadcrumbs.map((row) => row.name),
+      ["归档"],
+    );
+    const beforePick = (
+      await fixture.pool.query(
+        "SELECT * FROM mio_library_references ORDER BY id",
+      )
+    ).rows;
+    const dom = createDomFixture();
+    const picker = createAssetPicker({ document: dom.document });
+    picker.setContext({
+      userId: "fixture-user",
+      sessionId: "fixture-session",
+      mode: "dev",
+    });
+    const selection = picker.open({ max: 2, mediaTypes: ["image"] });
+    await loaded(picker);
+    assert.equal(picker.state.items[0].historyId, png.historyId);
+    let check = dom.document
+      .getElementById("assetPickerGrid")
+      .querySelectorAll("input")[0];
+    check.checked = true;
+    await check.dispatch("change");
+    await dom.document.getElementById("assetPickerLibrary").click();
+    await loaded(picker);
+    dom.document.getElementById("assetPickerSearchInput").value = "独立中文";
+    await dom.document.getElementById("assetPickerSearch").dispatch("submit");
+    await loaded(picker);
+    assert.equal(picker.state.items[0].libraryItemId, renamed.libraryItemId);
+    check = dom.document
+      .getElementById("assetPickerGrid")
+      .querySelectorAll("input")[0];
+    check.checked = true;
+    await check.dispatch("change");
+    await dom.document.getElementById("assetPickerAccept").click();
+    const picked = await selection;
+    assert.deepEqual(
+      picked.map((item) => item.source),
+      [
+        source,
+        { kind: "personal_library", libraryItemId: renamed.libraryItemId },
+      ],
+    );
+    assert.ok(
+      picked.every(
+        (item) =>
+          item.assetId === png.assetId && item.contentType === "image/png",
+      ),
+    );
+    assert.deepEqual(
+      (
+        await fixture.pool.query(
+          "SELECT * FROM mio_library_references ORDER BY id",
+        )
+      ).rows,
+      beforePick,
+    );
+    const content = await readFile(
+      new URL("./fixtures/sample.png", import.meta.url),
+    );
+    const files = [
+      { filename: "上传.png", contentType: "image/png", size: content.length },
+    ];
+    const ticket = (
+      await assetApi.uploads({
+        requestId: randomUUID(),
+        folderId: folder.folderId,
+        files,
+      })
+    ).items[0];
+    await putPersonalFile(
+      ticket,
+      new File([content], "上传.png", { type: "image/png" }),
+    );
+    const completed = await assetApi.complete(ticket.uploadId);
+    assert.equal(completed.state, "completed");
+    assert.deepEqual(await assetApi.complete(ticket.uploadId), completed);
+    const manifest = await assetApi.manifest([
+      { kind: "personal_folder", folderId: folder.folderId },
+      {
+        kind: "personal_library",
+        libraryItemId: independent.items[0].libraryItemId,
+      },
+    ]);
+    assert.equal(manifest.fileCount, 3);
+    const chunks = [];
+    let closed = false;
+    await streamAssetZip({
+      manifest,
+      resolve: assetApi.resolve,
+      writable: {
+        write: async (bytes) => chunks.push(Buffer.from(bytes)),
+        close: async () => {
+          closed = true;
+        },
+        abort: async () => assert.fail("valid ZIP must not abort"),
+      },
+    });
+    assert.equal(closed, true);
+    const zip = join(directory, "actual-services.zip");
+    await writeFile(zip, Buffer.concat(chunks));
+    const extracted = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          "import zipfile,hashlib,json,sys; z=zipfile.ZipFile(sys.argv[1]);print(json.dumps({i.filename:hashlib.sha256(z.read(i)).hexdigest() for i in z.infolist() if not i.is_dir()}))",
+          zip,
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    for (const item of manifest.files)
+      assert.equal(extracted[item.path], item.sha256);
+    const canvasInput = {
+      requestId: randomUUID(),
+      projectName: "导入画布",
+      sources: picked.map((item) => item.source),
+    };
+    const imported = await assetApi.importCanvas(canvasInput);
+    assert.equal(imported.inputToNode.length, 2);
+    assert.deepEqual(await assetApi.importCanvas(canvasInput), imported);
+    const actualCanvas = await assetApi.canvas(imported.canvasId);
+    assert.equal(actualCanvas.document.records.length, 2);
+    const holds = await fixture.pool.query(
+      "SELECT count(*)::int AS count FROM mio_library_references WHERE consumer_kind='canvas-result' AND owner_id='fixture-user'",
+    );
+    assert.equal(holds.rows[0].count, 2);
+    const recycle = await assetApi.recycle();
+    assert.equal(recycle.items.length, 1);
+    await assetApi.restore({
+      requestId: randomUUID(),
+      batchIds: [recycle.items[0].batchId],
+    });
+    assert.equal((await assetApi.recycle()).items.length, 0);
+    assert.equal((await assetApi.history()).items.length, 3);
+    const resolved = await assetApi.resolve({
+      kind: "personal_library",
+      libraryItemId: completed.item.libraryItemId,
+    });
+    assert.equal(
+      resolved.sha256,
+      createHash("sha256").update(content).digest("hex"),
+    );
+    const frozenMedia = [...fixture.media.entries()].map(([key, bytes]) => [
+      key,
+      createHash("sha256").update(bytes).digest("hex"),
+    ]);
+    const allHolds = (
+      await fixture.pool.query(
+        "SELECT * FROM mio_library_references ORDER BY id",
+      )
+    ).rows;
+    const deletion = {
+      requestId: randomUUID(),
+      items: [{ historyId: png.historyId, revision: png.revision }],
+    };
+    const removed = await assetApi.remove("history", deletion);
+    assert.deepEqual(await assetApi.remove("history", deletion), removed);
+    assert.equal(
+      (await assetApi.history()).items.some(
+        (item) => item.historyId === png.historyId,
+      ),
+      false,
+    );
+    await assert.rejects(
+      assetApi.resolve(source),
+      (error) => error.status === 404 || error.status === 409,
+    );
+    const surviving = await assetApi.resolve({
+      kind: "personal_library",
+      libraryItemId: independent.items[0].libraryItemId,
+    });
+    assert.equal(surviving.assetId, png.assetId);
+    assert.deepEqual(
+      (await assetApi.canvas(imported.canvasId)).document,
+      actualCanvas.document,
+    );
+    const deleteTree = {
+      requestId: randomUUID(),
+      items: [
+        {
+          kind: "folder",
+          folderId: folder.folderId,
+          revision: folder.revision,
+        },
+      ],
+    };
+    const removedTree = await assetApi.remove("personal", deleteTree);
+    assert.equal(removedTree.items[0].memberCount, 3);
+    assert.deepEqual(
+      await assetApi.remove("personal", deleteTree),
+      removedTree,
+    );
+    await assert.rejects(
+      assetApi.nodes({ folderId: folder.folderId }),
+      (error) => error.status === 404,
+    );
+    await assert.rejects(
+      assetApi.location(renamed.libraryItemId),
+      (error) => error.status === 404,
+    );
+    await assert.rejects(
+      assetApi.resolve({
+        kind: "personal_library",
+        libraryItemId: completed.item.libraryItemId,
+      }),
+      (error) => error.status === 404 || error.status === 409,
+    );
+    assert.deepEqual(
+      (await assetApi.canvas(imported.canvasId)).document,
+      actualCanvas.document,
+    );
+    const afterDeleteHolds = (
+      await fixture.pool.query(
+        "SELECT * FROM mio_library_references ORDER BY id",
+      )
+    ).rows;
+    assert.deepEqual(afterDeleteHolds, allHolds);
+    assert.deepEqual(
+      [...fixture.media.entries()].map(([key, bytes]) => [
+        key,
+        createHash("sha256").update(bytes).digest("hex"),
+      ]),
+      frozenMedia,
+    );
+    const recycled = await assetApi.recycle();
+    assert.equal(recycled.items.length, 2);
+    await assetApi.restore({
+      requestId: randomUUID(),
+      batchIds: recycled.items.map((item) => item.batchId),
+    });
+    assert.equal((await assetApi.recycle()).items.length, 0);
+    assert.equal(
+      (await assetApi.nodes({ folderId: folder.folderId })).items.length,
+      2,
+    );
+    assert.equal(
+      (await assetApi.history()).items.find(
+        (item) => item.historyId === png.historyId,
+      ).revision,
+      "2",
+    );
+    assert.equal((await assetApi.resolve(source)).assetId, png.assetId);
+    // A lost old response must replay its receipt without deleting the restored record again.
+    assert.deepEqual(await assetApi.remove("history", deletion), removed);
+    assert.equal(
+      (await assetApi.history()).items.some(
+        (item) => item.historyId === png.historyId,
+      ),
+      true,
+    );
+    cookie = "";
+    await assert.rejects(assetApi.nodes(), (error) => error.status === 401);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (proxy && proxy.exitCode === null) {
+      const ended = once(proxy, "exit");
+      proxy.kill("SIGTERM");
+      await ended;
+    }
+    await fixture.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

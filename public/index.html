@@ -6,6 +6,7 @@
     <title>Mio 统一创作工作台 · 对话、图片、音频与视频</title>
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/video.css" />
+    <link rel="stylesheet" href="/asset-library.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -25,6 +26,10 @@
               <strong>统一创作</strong>
               <small>对话 · 图片 · 音频 · 视频</small>
             </span>
+          </button>
+          <button id="openAssetsBtn" class="workspace-nav-btn" type="button">
+            <span class="workspace-nav-icon" aria-hidden="true">▧</span>
+            <span class="workspace-nav-copy"><strong>资产库</strong><small>历史 · 文件 · 认证 · 回收站</small></span>
           </button>
         </nav>
 
@@ -314,6 +319,7 @@
 
           <form id="composerForm" class="composer-form">
             <div class="composer-controls">
+              <button id="imageAssetPickerBtn" type="button" class="btn btn-secondary btn-sm">从资产库选择参考图</button>
               <label class="upload-btn" title="上传本地 PNG / JPEG / WebP 图片（≤10 MiB）">
                 <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
                 <span>+ 上传参考图</span>
@@ -363,6 +369,50 @@
             <p class="audio-composer-note muted tiny">提交后可在卡片中查看状态；停止回复只停止当前对话，音频任务可单独取消。</p>
           </footer>
         </section>
+      </main>
+
+      <main id="assetWorkspace" class="workspace asset-workspace hidden" aria-labelledby="assetTitle">
+        <header class="asset-heading">
+          <div><span class="asset-eyebrow">YOUR CREATIVE LIBRARY</span><h2 id="assetTitle">生成历史</h2><p id="assetIntro" class="asset-tab-intro"></p></div>
+          <button id="assetRefresh" class="btn btn-secondary btn-sm" type="button">↻ 刷新</button>
+        </header>
+        <nav id="assetTabList" class="asset-tabs" role="tablist" aria-label="资产库菜单">
+          <button id="assetTab-history" type="button" role="tab" aria-selected="true" aria-controls="assetContent">生成历史</button>
+          <button id="assetTab-library" type="button" role="tab" aria-selected="false" aria-controls="assetContent" tabindex="-1">我的资产</button>
+          <button id="assetTab-seedance" type="button" role="tab" aria-selected="false" aria-controls="assetContent" tabindex="-1">Seedance 认证素材库</button>
+          <button id="assetTab-recycle" type="button" role="tab" aria-selected="false" aria-controls="assetContent" tabindex="-1">回收站</button>
+        </nav>
+        <div class="asset-toolbar">
+          <label id="assetHistoryFilters" class="asset-filters small">媒体类型 <select id="assetMediaType" aria-label="生成历史媒体类型"><option value="">全部</option><option value="image">图片</option><option value="video">视频</option><option value="audio">音频</option></select></label>
+          <form id="assetSearchForm" class="asset-search" hidden><input id="assetSearch" type="search" aria-label="全库文件名搜索" placeholder="搜索整个个人库中的文件名" maxlength="255"/><button type="submit" class="btn btn-secondary btn-sm">搜索</button></form>
+          <div id="assetLibraryButtons" class="asset-actions" hidden><button id="assetNewFolder" class="btn btn-secondary btn-sm" type="button">+ 文件夹</button><button id="assetUpload" class="btn btn-primary btn-sm" type="button">↑ 上传文件</button><input id="assetFileInput" type="file" accept=".jpg,.jpeg,.png,.mp4,.mp3" multiple hidden /></div>
+          <label id="assetGroupFilters" class="asset-filters small" hidden>分组 <select id="assetGroupType"><option value="">全部</option><option value="real">真人</option><option value="aigc">AIGC</option></select></label>
+          <div id="assetMaterialButtons" class="asset-actions" hidden><button id="assetNewGroup" class="btn btn-secondary btn-sm" type="button">+ AIGC 素材组</button><button id="assetRealAuth" class="btn btn-primary btn-sm" type="button">真人扫码认证</button></div>
+        </div>
+        <div id="assetBreadcrumbs" class="asset-crumbs" aria-label="当前位置"></div>
+        <div id="assetSelection" class="asset-selection">
+          <label><input id="assetSelectAll" type="checkbox"/><span id="assetSelectedCount" class="small">选择当前页</span></label>
+          <button id="assetSave" class="btn btn-secondary btn-xs" type="button" disabled>保存到我的资产</button>
+          <button id="assetMove" class="btn btn-secondary btn-xs" type="button" hidden disabled>移动</button>
+          <button id="assetCopy" class="btn btn-secondary btn-xs" type="button" hidden disabled>复制</button>
+          <button id="assetCanvas" class="btn btn-secondary btn-xs" type="button" disabled>添加到新画布</button>
+          <button id="assetCertify" class="btn btn-secondary btn-xs" type="button" disabled>导入认证素材</button>
+          <button id="assetDownload" class="btn btn-primary btn-xs" type="button" disabled>下载 / ZIP</button>
+          <button id="assetDelete" class="btn btn-secondary btn-xs" type="button" disabled>移入回收站</button>
+          <button id="assetRestore" class="btn btn-primary btn-xs" type="button" hidden disabled>恢复所选</button>
+        </div>
+        <div id="assetStatus" class="asset-status" role="status" aria-live="polite" hidden></div>
+        <div class="asset-actions"><button id="assetRetry" class="btn btn-secondary btn-xs" type="button" hidden>重试上次操作</button><button id="assetCancelTask" class="btn btn-secondary btn-xs" type="button" hidden>停止传输</button></div>
+        <progress id="assetProgress" class="asset-progress" max="1" value="0" aria-label="文件下载进度" hidden></progress>
+        <div id="assetUploads" class="asset-upload-list" aria-label="上传队列" aria-live="polite" hidden></div>
+        <div id="assetOperations" class="asset-upload-list" aria-label="已受理的认证操作" aria-live="polite" hidden></div>
+        <section id="assetContent" role="tabpanel" aria-labelledby="assetTab-history">
+          <div id="assetGrid" class="asset-grid"></div>
+          <div id="assetEmpty" class="asset-empty" hidden><strong id="assetEmptyTitle"></strong><p id="assetEmptyText" class="muted small"></p><button id="assetLogin" class="btn btn-primary btn-sm" type="button" hidden>前往登录</button></div>
+        </section>
+        <button id="assetMore" class="btn btn-secondary asset-load-more" type="button" hidden>加载更多</button>
+        <p id="assetPolicy" class="asset-policy"></p>
+        <p class="asset-policy">本地上传支持 JPG / JPEG / PNG / MP4 / MP3，单文件最多 20 MiB。保存平台已有结果不受此限制。</p>
       </main>
 
 <main
@@ -602,7 +652,24 @@
       </div>
     </dialog>
 
-    <script type="module" src="/app.js"></script>
+    <dialog id="assetDialog" class="asset-dialog" aria-labelledby="assetDialogTitle">
+      <header class="asset-dialog-head"><h3 id="assetDialogTitle"></h3><button id="assetDialogClose" class="btn-icon" type="button" aria-label="关闭对话框">×</button></header>
+      <div id="assetDialogBody"></div>
+      <footer><button id="assetDialogCancel" class="btn btn-secondary btn-sm" type="button">关闭</button><button id="assetDialogAccept" class="btn btn-primary btn-sm" type="button">确定</button></footer>
+    </dialog>
+    <dialog id="assetPickerDialog" class="asset-dialog asset-picker-dialog" aria-labelledby="assetPickerTitle">
+    <div class="asset-dialog-heading"><h3 id="assetPickerTitle">从资产库选择素材</h3><button id="assetPickerClose" type="button" class="btn-icon" aria-label="关闭素材选择器">✕</button></div>
+    <div class="asset-tabs" role="tablist" aria-label="素材来源"><button id="assetPickerHistory" type="button" role="tab" aria-selected="true">生成历史</button><button id="assetPickerLibrary" type="button" role="tab" aria-selected="false">我的资产</button></div>
+    <div class="asset-toolbar"><label class="small">媒体类型 <select id="assetPickerMedia" aria-label="选材媒体类型"></select></label><button id="assetPickerRefresh" type="button" class="btn btn-secondary btn-sm">刷新素材</button></div>
+    <form id="assetPickerSearch" class="asset-search" hidden><input id="assetPickerSearchInput" type="search" maxlength="255" aria-label="搜索个人库素材" placeholder="搜索个人库文件名"/><button id="assetPickerSearchButton" type="submit" class="btn btn-secondary btn-sm">搜索</button></form>
+    <div id="assetPickerCrumbs" class="asset-crumbs" aria-label="选材目录"></div>
+    <p id="assetPickerStatus" class="small" role="status" aria-live="polite"></p>
+    <div id="assetPickerSelected" class="asset-picker-selected" aria-label="已选素材，可移除" hidden></div>
+    <div id="assetPickerGrid" class="asset-picker-grid"></div>
+    <button id="assetPickerMore" type="button" class="btn btn-secondary btn-sm" hidden>加载更多素材</button>
+    <div class="asset-dialog-actions"><button id="assetPickerCancel" type="button" class="btn btn-secondary btn-sm">取消</button><button id="assetPickerAccept" type="button" class="btn btn-primary btn-sm" disabled>使用所选素材</button></div>
+  </dialog>
+  <script type="module" src="/app.js"></script>
     <script type="module" src="/video.js"></script>
   </body>
 </html>
