@@ -162,7 +162,9 @@
   cursor: pointer;
   overflow: hidden;
 }
-.asset-visual img {
+.asset-visual img,
+.asset-visual video,
+.asset-visual audio {
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -285,10 +287,16 @@
 }
 .asset-upload-row {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
   justify-content: space-between;
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+.asset-upload-row > span:first-child {
+  flex: 1 1 140px;
+  min-width: 0;
 }
 .asset-progress {
   width: 100%;

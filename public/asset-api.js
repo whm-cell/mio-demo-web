@@ -10,6 +10,13 @@ function query(path, input, keys, options) {
 const post = (path, json, options) =>
   requestJson(path, { ...options, method: "POST", json });
 const id = encodeURIComponent;
+const nodeId = (value) => {
+  const bytes = new TextEncoder().encode(value);
+  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+};
 export const assetApi = {
   capabilities: (options) =>
     requestJson("/api/v1/asset-library/capabilities", options),
@@ -88,8 +95,32 @@ export const assetApi = {
     post("/api/v1/downloads/manifest", { sources }, options),
   importCanvas: (input, options) =>
     post("/api/v1/canvas-project-imports", input, options),
+  canvasProjects: (input = {}, options) =>
+    query("/api/v1/canvas-projects", input, ["cursor", "limit"], options),
+  createCanvasProject: (input, options) =>
+    post("/api/v1/canvas-projects", input, options),
+  projectCanvases: (input, options) =>
+    query("/api/v1/canvases", input, ["projectId", "cursor", "limit"], options),
+  createCanvas: (input, options) => post("/api/v1/canvases", input, options),
   canvas: (canvasId, options) =>
     requestJson(`/api/v1/canvases/${id(canvasId)}`, options),
+  saveCanvas: (canvasId, input, options) =>
+    requestJson(`/api/v1/canvases/${id(canvasId)}`, {
+      ...options,
+      method: "PATCH",
+      json: input,
+    }),
+  canvasResults: (canvasId, node, options) =>
+    requestJson(
+      `/api/v1/canvases/${id(canvasId)}/nodes/${nodeId(node)}/results`,
+      options,
+    ),
+  canvasResolve: (canvasId, assetIds, options) =>
+    post(
+      `/api/v1/canvases/${id(canvasId)}/assets/resolve`,
+      { assetIds },
+      options,
+    ),
   recycle: (input = {}, options) =>
     query("/api/v1/recycle-bin", input, ["cursor", "limit"], options),
   restore: (input, options) =>
@@ -108,6 +139,16 @@ export const assetApi = {
     ),
   createGroup: (input, options) =>
     post("/api/v1/materials/groups", input, options),
+  renameMaterialGroup: (groupId, input, options) =>
+    requestJson(`/api/v1/materials/groups/${id(groupId)}`, {
+      ...options,
+      method: "PATCH",
+      json: input,
+    }),
+  deleteMaterial: (materialId, input, options) =>
+    post(`/api/v1/materials/items/${id(materialId)}/delete`, input, options),
+  deleteMaterialGroup: (groupId, input, options) =>
+    post(`/api/v1/materials/groups/${id(groupId)}/delete`, input, options),
   materials: (groupId, input = {}, options) =>
     query(
       `/api/v1/materials/groups/${id(groupId)}/materials`,

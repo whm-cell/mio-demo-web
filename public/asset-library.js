@@ -80,6 +80,7 @@ export function createAssetLibrary({
     taskController = new AbortController(),
     pickerController = null,
     dialogResolve = null,
+    dialogVersion = 0,
     recyclePollTimer = null,
     recyclePollAttempts = 0,
     operationController = new AbortController();
@@ -113,7 +114,7 @@ export function createAssetLibrary({
         "部分文件的引用保护待核验，本次未删除任何内容。",
       RECYCLE_CONFLICT: "所选条目状态已变化，请刷新列表。",
       UNAUTHORIZED: "登录已失效，请重新登录。",
-      REVISION_CONFLICT: "文件或目录已被修改，请刷新后重试。",
+      REVISION_CONFLICT: "条目已被修改，请刷新列表后重试。",
       FOLDER_NAME_CONFLICT: "同级目录已存在同名文件夹。",
       FOLDER_CYCLE: "不能移动到自身或子目录。",
       DOWNLOAD_INTEGRITY_UNAVAILABLE:
@@ -122,7 +123,10 @@ export function createAssetLibrary({
       RECYCLE_EXPIRED: "已超过 30 天，无法恢复。",
       SOURCE_NOT_FOUND: "来源已不可用，请刷新列表。",
       PROVIDER_UNAVAILABLE: "请先配置并启用 OneLink Key。",
-      MATERIAL_BUSY: "上一份认证素材仍在登记，请稍后重试。",
+      MATERIAL_BUSY: "素材组或素材仍有操作在处理，请先查询原操作或稍后刷新。",
+      RESOURCE_IN_USE:
+        "素材组仍有成员，或素材正在被生成任务引用；请先处理成员或查询并等待原任务结束。",
+      MATERIAL_NOT_FOUND: "素材或组已被移除，请刷新列表。",
       NOT_FOUND: "当前后端尚未开放此功能。",
       PERSONAL_LIBRARY_UNAVAILABLE:
         "个人资产服务暂不可用，请确认已启用并完成迁移。",
@@ -144,6 +148,7 @@ export function createAssetLibrary({
     const values = [...state.selected.values()],
       media = values.filter((value) => value.kind !== "folder");
     const available = !!state.userId && !state.loading && !state.busy;
+    el("assetBrowseCanvases").disabled = !state.userId;
     el("assetSelectedCount").textContent = values.length
       ? `已选 ${values.length} 项`
       : "选择当前页";
@@ -196,6 +201,10 @@ export function createAssetLibrary({
     el("assetNewFolder").disabled = el("assetUpload").disabled =
       !available || !!state.q;
     el("assetNewGroup").disabled = el("assetRealAuth").disabled = !available;
+    for (const action of el("assetGrid").querySelectorAll("button"))
+      if (action.dataset.materialAvailable !== undefined)
+        action.disabled =
+          !available || action.dataset.materialAvailable !== "true";
     el("assetRetry").hidden = !state.retry;
   }
   function controls() {
@@ -496,7 +505,7 @@ export function createAssetLibrary({
       b.disabled = item.remainingDays <= 0;
       actions.append(b);
     }
-    if (state.tab === "seedance")
+    if (state.tab === "seedance") {
       actions.append(
         item.materialId
           ? button(
@@ -509,6 +518,24 @@ export function createAssetLibrary({
             )
           : button("同步素材", () => void syncGroup(item.groupId)),
       );
+      if (!item.materialId) {
+        const rename = button("修改组名", () => void renameMaterialGroup(item));
+        rename.dataset.materialAvailable = String(item.state === "ready");
+        rename.disabled = state.busy || item.state !== "ready";
+        actions.append(rename);
+      }
+      const remove = button(
+        item.materialId ? "删除认证素材" : "删除素材组",
+        () => void deleteMaterialEntry(item),
+      );
+      remove.disabled =
+        state.busy ||
+        ["creating", "registering", "deleting"].includes(item.state);
+      remove.dataset.materialAvailable = String(
+        !["creating", "registering", "deleting"].includes(item.state),
+      );
+      actions.append(remove);
+    }
     body.append(actions);
     card.append(body);
     return card;
@@ -523,6 +550,7 @@ export function createAssetLibrary({
     void load();
   }
   function closeDialog(value = null) {
+    dialogVersion++;
     pickerController?.abort();
     const resolve = dialogResolve;
     dialogResolve = null;
@@ -650,6 +678,124 @@ export function createAssetLibrary({
     const name = await askName("重命名", nameFor(item));
     if (name)
       await mutate(() => api.rename(item, name, options()), "名称已更新");
+  }
+  async function renameMaterialGroup(item) {
+    if (state.busy) return;
+    const context = state.contextKey;
+    const name = await askName("修改素材组名称", nameFor(item));
+    if (!name || name === item.name || context !== state.contextKey) return;
+    if (
+      Array.from(name).length > 100 ||
+      /[\u0000-\u001f\u007f-\u009f]/u.test(name)
+    ) {
+      notice("素材组名称最多100个字符，不能包含控制字符。", true);
+      return;
+    }
+    await mutate(
+      () =>
+        api.renameMaterialGroup(
+          item.groupId,
+          { revision: item.revision, name },
+          options(),
+        ),
+      "素材组名称已更新",
+      { retryable: false },
+    );
+  }
+  async function deleteMaterialEntry(item) {
+    if (state.busy) return;
+    const context = state.contextKey,
+      group = !item.materialId;
+    let scope, confirmation;
+    const accepted = await dialog(
+      group ? "删除认证素材组" : "删除认证素材",
+      (body) => {
+        body.append(node("p", nameFor(item)));
+        const label = node("label", "删除范围", "field");
+        scope = node("select");
+        scope.setAttribute("aria-label", "删除范围");
+        for (const [value, text] of [
+          ["local", "仅从本地素材库移除"],
+          ["upstream", "同时从供应商删除"],
+        ]) {
+          const option = node("option", text);
+          option.value = value;
+          scope.append(option);
+        }
+        scope.value = "local";
+        label.append(scope);
+        const warning = node("p", "", "muted small");
+        const confirmationLabel = node("label", undefined, "asset-selection");
+        confirmation = node("input");
+        confirmation.type = "checkbox";
+        confirmation.setAttribute(
+          "aria-label",
+          "确认永久删除供应商素材组及全部成员",
+        );
+        confirmationLabel.append(
+          confirmation,
+          node("span", "我确认永久删除供应商素材组及全部成员。"),
+        );
+        const update = () => {
+          confirmation.checked = false;
+          const cascade = group && scope.value === "upstream";
+          confirmationLabel.hidden = !cascade;
+          warning.textContent =
+            scope.value === "local"
+              ? group
+                ? "仅移除本地空组；组内仍有素材时不能移除，请先处理成员。供应商资源保留。"
+                : "仅移除本地记录，供应商资源保留。"
+              : group
+                ? "此操作不可恢复：供应商会删除该组及执行时的全部成员，包括未同步、已本地移除和确认后新增的成员。"
+                : "此操作不可恢复，将永久删除这份供应商素材。已有生成结果不受影响。";
+          el("assetDialogAccept").disabled = cascade;
+        };
+        scope.addEventListener("change", update);
+        confirmation.addEventListener("change", () => {
+          el("assetDialogAccept").disabled =
+            group && scope.value === "upstream" && !confirmation.checked;
+        });
+        body.append(
+          label,
+          warning,
+          confirmationLabel,
+          node(
+            "p",
+            "认证对象不进入资产回收站。COS原件、生成历史和个人资产保留；撤销真人授权须另到第三方平台办理。",
+            "muted small",
+          ),
+        );
+        update();
+      },
+      "确认删除",
+    );
+    if (
+      !accepted ||
+      context !== state.contextKey ||
+      (group && scope.value === "upstream" && !confirmation.checked)
+    )
+      return;
+    const input = {
+      requestId: crypto.randomUUID(),
+      revision: item.revision,
+      scope: scope.value,
+      ...(group && scope.value === "upstream" ? { confirmCascade: true } : {}),
+    };
+    await mutate(
+      async () => {
+        const result = await (group
+          ? api.deleteMaterialGroup(item.groupId, input, options())
+          : api.deleteMaterial(item.materialId, input, options()));
+        if (context === state.contextKey && result.operation)
+          rememberOperation(result.operation);
+        return result;
+      },
+      (result) =>
+        result.operation && result.operation.state !== "succeeded"
+          ? `删除${result.operation.state === "failed" ? "失败" : result.operation.state === "unknown" ? "结果待核对" : "处理中"}${result.operation.errorCode ? "：" + result.operation.errorCode : ""}。操作记录已保留，请查询原操作。`
+          : "认证素材已移除，原件与已有作品保留。",
+      { retryable: input.scope === "upstream" },
+    );
   }
   async function save() {
     const sources = [...state.selected.values()].map(sourceFor),
@@ -862,14 +1008,36 @@ export function createAssetLibrary({
       notice("每批最多上传 50 个文件。", true);
       return;
     }
-    const folderId = state.folderId,
+    const uploadContext = state.contextKey,
+      folderId = state.folderId,
       rows = files.map((file) => {
         const row = node("div", undefined, "asset-upload-row"),
           text = node("span", file.name),
-          status = node("span", "等待上传");
-        row.append(text, status);
+          status = node("span", "等待上传"),
+          controller = new AbortController();
+        let finished = false;
+        const action = button("取消", () => {
+          if (finished) {
+            row.remove();
+            el("assetUploads").hidden = !el("assetUploads").children.length;
+          } else {
+            action.disabled = true;
+            status.textContent = "正在取消…";
+            controller.abort();
+          }
+        });
+        row.append(text, status, action);
         el("assetUploads").append(row);
-        return { row, status };
+        return {
+          status,
+          controller,
+          finish(removable) {
+            finished = true;
+            action.hidden = !removable;
+            action.disabled = false;
+            action.textContent = "移除";
+          },
+        };
       });
     el("assetUploads").hidden = false;
     el("assetCancelTask").hidden = false;
@@ -886,59 +1054,109 @@ export function createAssetLibrary({
       async () => {
         const signal = taskController.signal,
           context = state.contextKey;
-        const tickets = await api.uploads(input, { signal });
+        let tickets;
+        try {
+          try {
+            tickets = await api.uploads(input, { signal });
+          } catch (error) {
+            if (signal.aborted || (error.status && error.status < 500))
+              throw error;
+            for (const row of rows)
+              row.status.textContent = "初始化回执不确定，正在核对同一请求…";
+            tickets = await api.uploads(input, { signal });
+          }
+        } catch (error) {
+          if (context === state.contextKey)
+            for (const row of rows) {
+              row.status.textContent =
+                signal.aborted || !error.status || error.status >= 500
+                  ? "初始化回执未知，请刷新核对已完成文件；未完成会话将按服务端规则过期。"
+                  : errorText(error);
+              row.finish(true);
+            }
+          throw error;
+        }
+        if (context !== state.contextKey) return 0;
         let completed = 0;
         for (const ticket of tickets.items) {
-          const { status } = rows[ticket.index];
+          const row = rows[ticket.index],
+            { status, controller } = row;
           if (ticket.error) {
             status.textContent = ticket.error.code;
+            row.finish(true);
             continue;
           }
+          const stop = () => controller.abort();
+          signal.addEventListener("abort", stop, { once: true });
+          if (signal.aborted) stop();
+          const itemSignal = controller.signal;
           let putDone = false;
           try {
-            signal.throwIfAborted();
+            itemSignal.throwIfAborted();
             status.textContent = "直传原件中…";
-            await downloadFile(ticket, files[ticket.index], signal);
+            await downloadFile(ticket, files[ticket.index], itemSignal);
             putDone = true;
+            itemSignal.throwIfAborted();
             status.textContent = "校验并保存…";
-            const finish = () => api.complete(ticket.uploadId, { signal });
+            const finish = () =>
+              api.complete(ticket.uploadId, { signal: itemSignal });
             let result;
             try {
               result = await finish();
             } catch (error) {
-              if (error.status && error.status < 500) throw error;
+              if (itemSignal.aborted || (error.status && error.status < 500))
+                throw error;
               status.textContent = "确认回执不确定，正在核对同一会话…";
               result = await finish();
             }
+            if (context !== state.contextKey) return completed;
             status.textContent =
               result.state === "completed" ? "已保存" : result.state;
             completed++;
+            row.finish(false);
           } catch (error) {
             if (context !== state.contextKey) return completed;
             status.textContent =
-              error.name === "AbortError"
+              itemSignal.aborted || error.name === "AbortError"
                 ? "已停止，正在核对会话…"
                 : errorText(error);
-            if (!putDone || error.name === "AbortError") {
+            if (!putDone || itemSignal.aborted || error.name === "AbortError") {
               try {
                 const cancelled = await api.cancelUpload(ticket.uploadId);
+                if (context !== state.contextKey) return completed;
                 status.textContent =
-                  cancelled.state === "completed" ? "已完成并保留" : "已取消";
+                  cancelled.state === "completed"
+                    ? "已完成并保留"
+                    : cancelled.state === "cancelled"
+                      ? itemSignal.aborted
+                        ? "已取消"
+                        : "上传失败，会话已取消"
+                      : `上传终态：${cancelled.state}`;
+                if (cancelled.state === "completed") completed++;
               } catch {
+                if (context !== state.contextKey) return completed;
                 status.textContent = "取消回执未知，请刷新核对已完成文件";
               }
             } else if (!error.status || error.status >= 500) {
               status.append(
-                button(
-                  "重试完成确认",
-                  () =>
-                    void mutate(
-                      () => api.complete(ticket.uploadId, options()),
-                      "文件已确认保存",
-                    ),
-                ),
+                button("重试完成确认", async () => {
+                  const result = await mutate(
+                    () => api.complete(ticket.uploadId, options()),
+                    "文件已确认保存",
+                  );
+                  if (
+                    context === state.contextKey &&
+                    result?.state === "completed"
+                  ) {
+                    status.textContent = "已保存";
+                    row.finish(false);
+                  }
+                }),
               );
             }
+            row.finish(true);
+          } finally {
+            signal.removeEventListener("abort", stop);
           }
         }
         return completed;
@@ -946,8 +1164,10 @@ export function createAssetLibrary({
       (count) => `已完成 ${count}/${files.length} 个文件。逐项状态见上传列表。`,
       { retryable: false },
     );
-    el("assetCancelTask").hidden = true;
-    el("assetFileInput").value = "";
+    if (uploadContext === state.contextKey) {
+      el("assetCancelTask").hidden = true;
+      el("assetFileInput").value = "";
+    }
   }
   async function importCanvas() {
     const sources = [...state.selected.values()].map(sourceFor),
@@ -967,34 +1187,402 @@ export function createAssetLibrary({
       el("assetStatus").append(node("span", " "), link);
     }
   }
+  async function createCanvasProject(project = null) {
+    const name = await askName(
+      project ? "新建画布 · 名称" : "新建画布项目 · 名称",
+    );
+    if (!name) return;
+    const input = project
+      ? {
+          requestId: crypto.randomUUID(),
+          projectId: project.projectId,
+          title: name,
+        }
+      : { requestId: crypto.randomUUID(), name };
+    const result = await mutate(
+      () =>
+        project
+          ? api.createCanvas(input, options())
+          : api.createCanvasProject(input, options()),
+      project
+        ? "画布已创建，可在我的画布中重新打开。"
+        : "项目和首张画布已创建，可在我的画布中重新打开。",
+    );
+    if (result) {
+      const canvasId = project ? result.id : result.firstCanvasId;
+      el("assetStatus").append(
+        node("span", " "),
+        button("打开画布", () => void openCanvas(canvasId)),
+      );
+    }
+  }
+  function browseCanvases() {
+    if (!state.userId) return;
+    void dialog(
+      "我的画布",
+      (body) => {
+        pickerController = new AbortController();
+        const signal = pickerController.signal;
+        const path = node("p", "选择项目", "muted small"),
+          list = node("div", undefined, "asset-picker"),
+          feedback = node("p", "", "muted small"),
+          create = button("新建项目", () => void createCanvasProject(project)),
+          back = button("返回项目", () => void read(null)),
+          more = button("加载更多", () => void read(project, cursor));
+        let project = null,
+          cursor = null,
+          generation = 0;
+        back.hidden = more.hidden = true;
+        body.append(path, create, back, list, feedback, more);
+        async function read(target, next = null) {
+          const current = ++generation;
+          const append = !!next;
+          project = target;
+          create.textContent = target ? "新建画布" : "新建项目";
+          cursor = null;
+          back.hidden = !target;
+          path.textContent = target ? `项目：${target.name}` : "选择项目";
+          if (!append) list.replaceChildren();
+          more.hidden = true;
+          feedback.textContent = "加载中…";
+          try {
+            const page = target
+              ? await api.projectCanvases(
+                  { projectId: target.projectId, cursor: next, limit: 50 },
+                  { signal },
+                )
+              : await api.canvasProjects(
+                  { cursor: next, limit: 50 },
+                  { signal },
+                );
+            if (signal.aborted || current !== generation) return;
+            for (const item of page.items) {
+              list.append(
+                button(target ? item.title : item.name, () => {
+                  if (target) void openCanvas(item.id);
+                  else void read(item);
+                }),
+              );
+            }
+            cursor = page.nextCursor;
+            more.textContent = "加载更多";
+            more.hidden = !cursor;
+            feedback.textContent = list.children.length
+              ? ""
+              : target
+                ? "这个项目还没有画布。"
+                : "还没有画布项目。";
+          } catch (error) {
+            if (signal.aborted || current !== generation) return;
+            feedback.textContent = errorText(error);
+            cursor = next;
+            more.textContent = "重试";
+            more.hidden = false;
+          }
+        }
+        void read(null);
+      },
+      null,
+    );
+  }
+  function editCanvasNode(canvasId, canvas, record) {
+    let revision = canvas.revision,
+      document = canvas.document,
+      pending = null,
+      busy = false,
+      conflict = false;
+    void dialog(
+      "编辑节点名称",
+      (body) => {
+        const label = node("label", "节点名称", "field"),
+          input = node("input"),
+          status = node("p", "", "muted small"),
+          save = button("保存节点", () => void submit()),
+          refresh = button("读取最新版本", () => void reload()),
+          back = button("返回画布", () => void openCanvas(canvasId));
+        const epoch = state.epoch,
+          version = dialogVersion;
+        const active = () => epoch === state.epoch && version === dialogVersion;
+        input.value = record.props.label || "";
+        input.maxLength = 255;
+        label.append(input);
+        body.append(label, save, refresh, back, status);
+        function controls() {
+          input.disabled = busy;
+          save.disabled = busy || conflict;
+          refresh.hidden = !conflict;
+          refresh.disabled = back.disabled = busy;
+        }
+        async function submit() {
+          const name = input.value.trim();
+          if (!name || busy || conflict) {
+            if (!name) status.textContent = "请输入节点名称。";
+            return;
+          }
+          if (!pending || pending.name !== name) {
+            const next = structuredClone(document);
+            const target = next.records.find(
+              (item) =>
+                item.id === record.id &&
+                item.type === "free-canvas-node" &&
+                item.props.nodeType === record.props.nodeType,
+            );
+            if (!target) {
+              conflict = true;
+              controls();
+              status.textContent = "节点已变化，请读取最新版本。";
+              return;
+            }
+            target.props.label = name;
+            pending = {
+              name,
+              input: {
+                requestId: crypto.randomUUID(),
+                baseRevision: revision,
+                document: next,
+              },
+            };
+          }
+          busy = true;
+          controls();
+          status.textContent = "正在保存…";
+          try {
+            const saved = await api.saveCanvas(
+              canvasId,
+              pending.input,
+              options(),
+            );
+            if (!active()) return;
+            revision = saved.revision;
+            document = pending.input.document;
+            pending = null;
+            status.textContent = "节点名称已保存。";
+          } catch (error) {
+            if (!active()) return;
+            if (error.code === "REVISION_CONFLICT") {
+              conflict = true;
+              pending = null;
+              status.textContent =
+                "画布已在其他位置修改。草稿已保留，请读取最新版本。";
+            } else status.textContent = `${errorText(error)}；可保留名称重试。`;
+          } finally {
+            if (active()) {
+              busy = false;
+              controls();
+            }
+          }
+        }
+        async function reload() {
+          if (busy) return;
+          busy = true;
+          controls();
+          try {
+            const latest = await api.canvas(canvasId, options());
+            if (!active()) return;
+            const target = latest.document.records.find(
+              (item) =>
+                item.id === record.id &&
+                item.type === "free-canvas-node" &&
+                item.props.nodeType === record.props.nodeType,
+            );
+            if (!target || latest.archivedAt) {
+              status.textContent =
+                "节点已删除、类型已改变或画布已归档，不能保存草稿。";
+              return;
+            }
+            status.textContent = `最新节点名称：${target.props.label || "未命名"}。草稿仍在输入框中，请复制后重新打开画布再编辑。`;
+          } catch (error) {
+            if (active()) status.textContent = errorText(error);
+          } finally {
+            if (active()) {
+              busy = false;
+              controls();
+            }
+          }
+        }
+        controls();
+      },
+      null,
+    );
+  }
   async function openCanvas(canvasId) {
     try {
+      const epoch = state.epoch,
+        version = dialogVersion;
       const canvas = await api.canvas(canvasId, options());
+      const records = (canvas.document?.records || canvas.records || []).filter(
+        (record) => record.type === "free-canvas-node",
+      );
+      const results = [];
+      for (let i = 0; i < records.length; i += 10) {
+        const group = await Promise.allSettled(
+          records
+            .slice(i, i + 10)
+            .map((record) => api.canvasResults(canvasId, record.id, options())),
+        );
+        results.push(
+          ...group.map((item) =>
+            item.status === "fulfilled"
+              ? item.value.currentResult
+              : { unavailable: true },
+          ),
+        );
+      }
+      const assetIds = [
+        ...new Set(results.map((result) => result?.assetId).filter(Boolean)),
+      ];
+      const media = new Map();
+      for (let i = 0; i < assetIds.length; i += 100) {
+        const page = await api.canvasResolve(
+          canvasId,
+          assetIds.slice(i, i + 100),
+          options(),
+        );
+        for (const item of page.items) media.set(item.assetId, item);
+      }
+      if (epoch !== state.epoch || version !== dialogVersion) return;
       await dialog(
         canvas.title || canvas.name || "已保存的画布",
         (body) => {
-          const records = canvas.document?.records || canvas.records || [];
+          if (!canvas.archivedAt) {
+            const label = node("label", "画布名称", "field"),
+              input = node("input"),
+              status = node("p", "", "muted small"),
+              saveButton = button("保存名称", () => void saveTitle()),
+              refreshButton = button(
+                "读取最新版本",
+                () => void refreshVersion(),
+              );
+            input.value = canvas.title;
+            input.maxLength = 255;
+            let revision = canvas.revision,
+              pending = null,
+              conflict = false,
+              busy = false;
+            const viewVersion = dialogVersion;
+            const active = () =>
+              epoch === state.epoch && viewVersion === dialogVersion;
+            const controls = () => {
+              input.disabled = busy;
+              saveButton.disabled = busy || conflict;
+              refreshButton.hidden = !conflict;
+              refreshButton.disabled = busy;
+            };
+            async function saveTitle() {
+              const title = input.value.trim();
+              if (!title || busy || conflict) {
+                if (!title) status.textContent = "请输入画布名称。";
+                return;
+              }
+              if (!pending || pending.title !== title)
+                pending = {
+                  requestId: crypto.randomUUID(),
+                  baseRevision: revision,
+                  title,
+                };
+              busy = true;
+              controls();
+              status.textContent = "正在保存…";
+              try {
+                const saved = await api.saveCanvas(
+                  canvasId,
+                  pending,
+                  options(),
+                );
+                if (!active()) return;
+                revision = saved.revision;
+                pending = null;
+                el("assetDialogTitle").textContent = saved.title;
+                input.value = saved.title;
+                status.textContent = "名称已保存。";
+              } catch (error) {
+                if (!active()) return;
+                if (error.code === "REVISION_CONFLICT") {
+                  conflict = true;
+                  pending = null;
+                  status.textContent =
+                    "画布已在其他位置修改。草稿已保留，请读取最新版本后再决定是否保存。";
+                } else
+                  status.textContent = `${errorText(error)}；可保留名称重试。`;
+              } finally {
+                if (active()) {
+                  busy = false;
+                  controls();
+                }
+              }
+            }
+            async function refreshVersion() {
+              if (busy) return;
+              busy = true;
+              controls();
+              try {
+                const latest = await api.canvas(canvasId, options());
+                if (!active()) return;
+                revision = latest.revision;
+                conflict = false;
+                status.textContent = `最新名称：${latest.title}。你的草稿仍保留，确认后可再次保存。`;
+              } catch (error) {
+                if (active()) status.textContent = errorText(error);
+              } finally {
+                if (active()) {
+                  busy = false;
+                  controls();
+                }
+              }
+            }
+            label.append(input);
+            body.append(label, saveButton, refreshButton, status);
+            controls();
+          }
           body.append(
             node(
               "p",
-              `已保存 ${records.filter((record) => record.type === "free-canvas-node").length} 个媒体节点。可在画布模块继续编辑。`,
+              `已保存 ${records.length} 个节点。媒体通过画布持有关系重新获取。`,
               "muted small",
             ),
           );
           const grid = node("div", undefined, "asset-grid");
-          for (const record of records.filter(
-            (record) => record.type === "free-canvas-node",
-          )) {
+          for (const [index, record] of records.entries()) {
             const card = node("article", undefined, "asset-card"),
               visual = node(
                 "div",
                 symbols[record.props.nodeType] || "◇",
                 "asset-visual",
               );
+            const result = results[index],
+              item = media.get(result?.assetId);
+            if (result?.unavailable) visual.textContent = "节点结果暂不可用";
+            else if (result?.text) visual.textContent = result.text;
+            else if (
+              item?.available &&
+              item.downloadUrl &&
+              ["image", "video", "audio"].includes(record.props.nodeType)
+            ) {
+              try {
+                const preview = node(
+                  record.props.nodeType === "image"
+                    ? "img"
+                    : record.props.nodeType,
+                );
+                preview.src = safeMediaUrl(item.downloadUrl);
+                if (record.props.nodeType !== "image") preview.controls = true;
+                else preview.alt = record.props.label || "画布媒体";
+                visual.replaceChildren(preview);
+              } catch {
+                visual.textContent = "媒体地址不可用";
+              }
+            } else if (result?.assetId) visual.textContent = "媒体暂不可用";
             card.append(
               visual,
               node("div", record.props.label || "媒体节点", "asset-card-body"),
             );
+            if (!canvas.archivedAt && canvas.document) {
+              card.append(
+                button("编辑节点名称", () =>
+                  editCanvasNode(canvasId, canvas, record),
+                ),
+              );
+            }
             grid.append(card);
           }
           body.append(grid);
@@ -1461,6 +2049,7 @@ export function createAssetLibrary({
     () => void finalizeRecycle([], true),
   );
   el("assetCanvas").addEventListener("click", () => void importCanvas());
+  el("assetBrowseCanvases").addEventListener("click", browseCanvases);
   el("assetCertify").addEventListener("click", () => void certify());
   el("assetRetry").addEventListener("click", () => {
     const retry = state.retry;

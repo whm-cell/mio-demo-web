@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAudioFixture, fixturePng } from "./audio-backend.mjs";
 import { createFixtureVideo } from "./video-assets.mjs";
+import { createFixtureMaterials } from "./material-assets.mjs";
 
 const backend = new URL("../../../mio/", import.meta.url);
 const require = createRequire(new URL("package.json", backend));
@@ -20,6 +21,7 @@ export async function createAssetBackend({
   deletionsEnabled = false,
   videoEnabled = false,
   recycleEnabled = false,
+  materialsEnabled = false,
 } = {}) {
   let regressionUrl = process.env.MIO_TEST_DATABASE_URL;
   if (!regressionUrl)
@@ -45,7 +47,7 @@ export async function createAssetBackend({
   const resources = [];
   const owner = "fixture-user",
     secret = "isolated-frontend-asset-test-secret";
-  let origin, handlers, video;
+  let origin, handlers, video, materials;
   const send = (res, status, body) => {
     res.writeHead(status, {
       "content-type": "application/json",
@@ -96,7 +98,11 @@ export async function createAssetBackend({
       if (url.pathname.startsWith("/object/")) {
         res.setHeader("access-control-allow-origin", req.headers.origin || "*");
         res.setHeader("access-control-allow-methods", "GET, PUT, OPTIONS");
-        res.setHeader("access-control-allow-headers", "content-type,x-cos-acl");
+        res.setHeader(
+          "access-control-allow-headers",
+          "content-type,x-cos-acl,range",
+        );
+        res.setHeader("access-control-expose-headers", "content-range");
         if (req.method === "OPTIONS") {
           res.writeHead(204);
           res.end();
@@ -118,6 +124,26 @@ export async function createAssetBackend({
         const bytes = media.get(key);
         if (!bytes)
           return send(res, 404, { error: { code: "OBJECT_NOT_FOUND" } });
+        if (req.headers.range) {
+          const match = /^bytes=(\d+)-$/.exec(req.headers.range);
+          const start = match ? Number(match[1]) : NaN;
+          if (
+            !Number.isSafeInteger(start) ||
+            start < 0 ||
+            start >= bytes.length
+          ) {
+            res.writeHead(416, { "content-range": `bytes */${bytes.length}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, {
+            "content-type": "application/octet-stream",
+            "content-length": bytes.length - start,
+            "content-range": `bytes ${start}-${bytes.length - 1}/${bytes.length}`,
+          });
+          res.end(bytes.subarray(start));
+          return;
+        }
         res.writeHead(200, {
           "content-type": "application/octet-stream",
           "content-length": bytes.length,
@@ -170,6 +196,8 @@ export async function createAssetBackend({
         url.pathname.startsWith("/api/v1/canvas-project")
       )
         return handlers.canvas(req, res);
+      if (materials && url.pathname.startsWith("/api/v1/materials/"))
+        return materials.handler(req, res);
       if (url.pathname === "/api/v1/materials/groups" && req.method === "GET")
         return send(res, 200, { items: [], nextCursor: null });
       audio.server.emit("request", req, res);
@@ -199,6 +227,15 @@ export async function createAssetBackend({
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     origin = `http://127.0.0.1:${server.address().port}`;
+    if (materialsEnabled) {
+      materials = await createFixtureMaterials({
+        pool,
+        databaseURL: database.url,
+        identity,
+        origin,
+      });
+      resources.push(materials);
+    }
     if (videoEnabled) {
       video = await createFixtureVideo({
         pool,
@@ -334,6 +371,7 @@ export async function createAssetBackend({
       database,
       media,
       videoModelRef: video?.modelRef,
+      materials,
     };
   } catch (error) {
     await close();

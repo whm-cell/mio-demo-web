@@ -58,6 +58,16 @@ test("asset client sends exact backend contracts and directs personal bytes to C
       sources: [{ kind: "personal_library", libraryItemId: "file" }],
     });
     assert.equal(calls.at(-1).url, "/api/v1/canvas-project-imports");
+    await assetApi.canvasResults("canvas", "画布/节点");
+    assert.equal(
+      calls.at(-1).url,
+      `/api/v1/canvases/canvas/nodes/${Buffer.from("画布/节点").toString("base64url")}/results`,
+    );
+    await assetApi.canvasResolve("canvas", ["asset"]);
+    assert.equal(calls.at(-1).url, "/api/v1/canvases/canvas/assets/resolve");
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body), {
+      assetIds: ["asset"],
+    });
     await assetApi.restore({ requestId: "same", batchIds: ["batch"] });
     assert.deepEqual(JSON.parse(calls.at(-1).init.body), {
       requestId: "same",
@@ -153,6 +163,393 @@ test("history filters, directory pagination, search and logout discard stale dat
     dom.document.getElementById("assetEmptyTitle").textContent.includes("登录"),
   );
   assert.equal(controller.state.selected.size, 0);
+});
+
+test("imported canvas previews its saved current result using canvas authorization", async () => {
+  const dom = createDomFixture(),
+    calls = [];
+  const api = {
+    history: async () => ({
+      items: [
+        {
+          historyId: "h",
+          assetId: "a",
+          displayName: "图",
+          mediaType: "image",
+          original: {},
+        },
+      ],
+      nextCursor: null,
+    }),
+    importCanvas: async () => ({
+      canvasId: "canvas",
+      inputToNode: [{ nodeId: "节点" }],
+    }),
+    canvas: async () => ({
+      title: "画布",
+      document: {
+        records: [
+          {
+            id: "节点",
+            type: "free-canvas-node",
+            props: { nodeType: "image", label: "图" },
+          },
+        ],
+      },
+    }),
+    canvasResults: async (...args) => {
+      calls.push(["results", ...args.slice(0, 2)]);
+      return { currentResult: { assetId: "a" } };
+    },
+    canvasResolve: async (...args) => {
+      calls.push(["resolve", ...args.slice(0, 2)]);
+      return {
+        items: [
+          {
+            assetId: "a",
+            available: true,
+            downloadUrl: "https://example.test/image",
+          },
+        ],
+      };
+    },
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  const select = dom.document.getElementById("assetSelectAll");
+  select.checked = true;
+  await select.dispatch("change");
+  await dom.document.getElementById("assetCanvas").click();
+  await dom.document.getElementById("assetDialogAccept").click();
+  await tick();
+  const link = dom.document
+    .getElementById("assetStatus")
+    .querySelector("button");
+  assert.ok(link);
+  await link.click();
+  await tick();
+  assert.deepEqual(calls, [
+    ["results", "canvas", "节点"],
+    ["resolve", "canvas", ["a"]],
+  ]);
+  assert.equal(
+    dom.document.getElementById("assetDialogBody").querySelector("img").src,
+    "https://example.test/image",
+  );
+});
+
+test("saved canvas browser pages projects and canvases and reopens persisted media", async () => {
+  const dom = createDomFixture(),
+    calls = [];
+  const api = {
+    history: async () => ({ items: [], nextCursor: null }),
+    canvasProjects: async (input) => {
+      calls.push(input);
+      return input.cursor
+        ? { items: [{ projectId: "p", name: "我的项目" }], nextCursor: null }
+        : {
+            items: [{ projectId: "other", name: "旧项目" }],
+            nextCursor: "next",
+          };
+    },
+    projectCanvases: async (input) => {
+      calls.push(input);
+      return { items: [{ id: "c", title: "画布一" }], nextCursor: null };
+    },
+    canvas: async () => ({ title: "画布一", document: { records: [] } }),
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  await dom.document.getElementById("assetBrowseCanvases").click();
+  await tick();
+  const body = dom.document.getElementById("assetDialogBody");
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "加载更多")
+    .click();
+  await tick();
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "我的项目")
+    .click();
+  await tick();
+  assert.equal(calls.at(-1).projectId, "p");
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "画布一")
+    .click();
+  await tick();
+  assert.equal(
+    dom.document.getElementById("assetDialogTitle").textContent,
+    "画布一",
+  );
+  assert.ok(body.textContent.includes("已保存 0 个节点"));
+});
+
+test("account switch discards late saved canvas project responses", async () => {
+  const dom = createDomFixture();
+  let finish;
+  const api = {
+    history: async () => ({ items: [], nextCursor: null }),
+    canvasProjects: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  await dom.document.getElementById("assetBrowseCanvases").click();
+  controller.setContext({ userId: "other", mode: "dev" });
+  finish({ items: [{ projectId: "p", name: "旧账号项目" }], nextCursor: null });
+  await tick();
+  assert.equal(dom.document.getElementById("assetDialog").open, false);
+  assert.equal(
+    dom.document
+      .getElementById("assetDialogBody")
+      .textContent.includes("旧账号项目"),
+    false,
+  );
+});
+
+test("closing the browser prevents a delayed canvas response reopening it", async () => {
+  const dom = createDomFixture();
+  let finish;
+  const api = {
+    history: async () => ({ items: [], nextCursor: null }),
+    canvasProjects: async () => ({
+      items: [{ projectId: "p", name: "项目" }],
+      nextCursor: null,
+    }),
+    projectCanvases: async () => ({
+      items: [{ id: "c", title: "画布" }],
+      nextCursor: null,
+    }),
+    canvas: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  await dom.document.getElementById("assetBrowseCanvases").click();
+  await tick();
+  const body = dom.document.getElementById("assetDialogBody");
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "项目")
+    .click();
+  await tick();
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "画布")
+    .click();
+  await dom.document.getElementById("assetDialogCancel").click();
+  finish({ title: "画布", document: { records: [] } });
+  await tick();
+  assert.equal(dom.document.getElementById("assetDialog").open, false);
+});
+
+test("canvas title preserves draft and reuses request after an uncertain save", async () => {
+  const dom = createDomFixture(),
+    attempts = [];
+  let reads = 0;
+  const api = {
+    history: async () => ({ items: [], nextCursor: null }),
+    canvasProjects: async () => ({
+      items: [{ projectId: "p", name: "项目" }],
+      nextCursor: null,
+    }),
+    projectCanvases: async () => ({
+      items: [{ id: "c", title: "画布" }],
+      nextCursor: null,
+    }),
+    canvas: async () =>
+      ++reads === 1
+        ? { title: "画布", revision: "0", document: { records: [] } }
+        : { title: "其他位置修改", revision: "1", document: { records: [] } },
+    saveCanvas: async (_id, input) => {
+      attempts.push({ ...input });
+      if (attempts.length === 1) throw new Error("网络中断");
+      if (attempts.length === 2)
+        throw Object.assign(new Error("冲突"), { code: "REVISION_CONFLICT" });
+      return { title: input.title, revision: "2" };
+    },
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  await dom.document.getElementById("assetBrowseCanvases").click();
+  await tick();
+  const body = dom.document.getElementById("assetDialogBody");
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "项目")
+    .click();
+  await tick();
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "画布")
+    .click();
+  await tick();
+  const input = body.querySelector("input");
+  input.value = "我的草稿";
+  const save = body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "保存名称");
+  await save.click();
+  await tick();
+  await save.click();
+  await tick();
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(input.value, "我的草稿");
+  assert.equal(save.disabled, true);
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "读取最新版本")
+    .click();
+  await tick();
+  assert.equal(input.value, "我的草稿");
+  await save.click();
+  await tick();
+  assert.equal(attempts[2].baseRevision, "1");
+  assert.notEqual(attempts[2].requestId, attempts[1].requestId);
+  assert.equal(
+    dom.document.getElementById("assetDialogTitle").textContent,
+    "我的草稿",
+  );
+});
+
+test("create canvas project retries uncertain submission using the same request", async () => {
+  const dom = createDomFixture(),
+    attempts = [];
+  const api = {
+    history: async () => ({ items: [], nextCursor: null }),
+    canvasProjects: async () => ({ items: [], nextCursor: null }),
+    createCanvasProject: async (input) => {
+      attempts.push({ ...input });
+      if (attempts.length === 1) throw new Error("连接中断");
+      return { projectId: "p", firstCanvasId: "c" };
+    },
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  await dom.document.getElementById("assetBrowseCanvases").click();
+  await tick();
+  const body = dom.document.getElementById("assetDialogBody");
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "新建项目")
+    .click();
+  body.querySelector("input").value = "我的新项目";
+  await dom.document.getElementById("assetDialogAccept").click();
+  await tick();
+  assert.equal(attempts.length, 1);
+  await dom.document.getElementById("assetRetry").click();
+  await tick();
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.equal(attempts[0].name, "我的新项目");
+  assert.ok(
+    dom.document
+      .getElementById("assetStatus")
+      .textContent.includes("首张画布已创建"),
+  );
+});
+
+test("node label edits preserve the document and stop on concurrent changes", async () => {
+  const dom = createDomFixture(),
+    attempts = [];
+  const original = {
+    schemaVersion: 1,
+    records: [
+      {
+        id: "n",
+        type: "free-canvas-node",
+        x: 1,
+        y: 2,
+        props: { nodeType: "image", label: "原名" },
+      },
+      {
+        id: "group",
+        type: "canvasGroup",
+        x: 3,
+        y: 4,
+        props: { label: "保留" },
+      },
+    ],
+    businessBindings: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+  const api = {
+    history: async () => ({ items: [], nextCursor: null }),
+    canvasProjects: async () => ({
+      items: [{ projectId: "p", name: "项目" }],
+      nextCursor: null,
+    }),
+    projectCanvases: async () => ({
+      items: [{ id: "c", title: "画布" }],
+      nextCursor: null,
+    }),
+    canvas: async () => ({ title: "画布", revision: "1", document: original }),
+    canvasResults: async () => ({ currentResult: null }),
+    saveCanvas: async (_id, input) => {
+      attempts.push(structuredClone(input));
+      if (attempts.length === 1) throw new Error("网络中断");
+      throw Object.assign(new Error("冲突"), { code: "REVISION_CONFLICT" });
+    },
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "history");
+  await tick();
+  await dom.document.getElementById("assetBrowseCanvases").click();
+  await tick();
+  const body = dom.document.getElementById("assetDialogBody");
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "项目")
+    .click();
+  await tick();
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "画布")
+    .click();
+  await tick();
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "编辑节点名称")
+    .click();
+  body.querySelector("input").value = "草稿";
+  const save = body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "保存节点");
+  await save.click();
+  await tick();
+  await save.click();
+  await tick();
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[0].document.records[0].props.label, "草稿");
+  assert.deepEqual(attempts[0].document.records[1], original.records[1]);
+  assert.equal(original.records[0].props.label, "原名");
+  assert.equal(save.disabled, true);
+  await body
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "读取最新版本")
+    .click();
+  await tick();
+  assert.equal(body.querySelector("input").value, "草稿");
+  assert.equal(save.disabled, true);
+  assert.ok(body.textContent.includes("重新打开画布"));
 });
 
 test("upload reports per-file rejection, completes each private ticket and refreshes persisted directory", async () => {
@@ -323,6 +720,286 @@ test("cancelling a private upload stops current bytes and cancels all remaining 
   await upload;
   assert.deepEqual(cancelled, ["one", "two"]);
   assert.equal(controller.state.busy, false);
+});
+
+test("individual queued cancellation waits for the ticket, preserves other uploads and removes failed rows", async () => {
+  const dom = createDomFixture(),
+    cancelled = [],
+    uploaded = [];
+  let release;
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    cancelUpload: async (id) => {
+      cancelled.push(id);
+      return { state: "cancelled" };
+    },
+    complete: async (id) => ({ state: "completed", uploadId: id }),
+  };
+  const controller = createAssetLibrary({
+    document: dom.document,
+    api,
+    downloadFile: async (ticket) => {
+      uploaded.push(ticket.uploadId);
+    },
+  });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  const work = controller.upload([
+    new File(["a"], "a.png"),
+    new File(["b"], "b.png"),
+    new File(["x"], "bad.txt"),
+  ]);
+  const queue = dom.document.getElementById("assetUploads");
+  await queue.children[0].querySelector("button").click();
+  release({
+    items: [
+      { index: 0, uploadId: "a" },
+      { index: 1, uploadId: "b" },
+      { index: 2, error: { code: "UPLOAD_TYPE_INVALID" } },
+    ],
+  });
+  await work;
+  assert.deepEqual(cancelled, ["a"]);
+  assert.deepEqual(uploaded, ["b"]);
+  assert.ok(queue.children[0].textContent.includes("已取消"));
+  assert.ok(queue.children[1].textContent.includes("已保存"));
+  assert.ok(queue.children[2].textContent.includes("UPLOAD_TYPE_INVALID"));
+  await queue.children[2].querySelector("button").click();
+  assert.equal(queue.children.length, 2);
+});
+
+test("upload initialization retries an uncertain response with the original request identity", async () => {
+  const dom = createDomFixture(),
+    requests = [];
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: async (input) => {
+      requests.push(structuredClone(input));
+      if (requests.length === 1) throw new TypeError("lost response");
+      return { items: [{ index: 0, uploadId: "a" }] };
+    },
+    complete: async () => ({ state: "completed" }),
+  };
+  const controller = createAssetLibrary({
+    document: dom.document,
+    api,
+    downloadFile: async () => {},
+  });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  await controller.upload([new File(["a"], "a.png")]);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], requests[0]);
+  assert.ok(
+    dom.document.getElementById("assetUploads").textContent.includes("已保存"),
+  );
+});
+
+test("upload initialization reports an unknown outcome after bounded retries", async () => {
+  const dom = createDomFixture(),
+    requests = [];
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: async (input) => {
+      requests.push(input.requestId);
+      throw new TypeError("lost response");
+    },
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  await controller.upload([new File(["a"], "a.png")]);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0], requests[1]);
+  const queue = dom.document.getElementById("assetUploads");
+  assert.ok(queue.textContent.includes("初始化回执未知"));
+  await queue.querySelector("button").click();
+  assert.equal(queue.children.length, 0);
+});
+
+test("individual cancel during completion honors completed server state and continues the queue", async () => {
+  const dom = createDomFixture(),
+    cancelled = [],
+    uploaded = [];
+  let start;
+  const ready = new Promise((resolve) => {
+    start = resolve;
+  });
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: async () => ({
+      items: [
+        { index: 0, uploadId: "a" },
+        { index: 1, uploadId: "b" },
+      ],
+    }),
+    complete: async (id, { signal }) => {
+      if (id === "b") return { state: "completed" };
+      start();
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener(
+          "abort",
+          () => reject(new DOMException("stopped", "AbortError")),
+          { once: true },
+        ),
+      );
+    },
+    cancelUpload: async (id) => {
+      cancelled.push(id);
+      return { state: "completed", item: file };
+    },
+  };
+  const controller = createAssetLibrary({
+    document: dom.document,
+    api,
+    downloadFile: async (ticket) => {
+      uploaded.push(ticket.uploadId);
+    },
+  });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  const work = controller.upload([
+    new File(["a"], "a.png"),
+    new File(["b"], "b.png"),
+  ]);
+  await ready;
+  const queue = dom.document.getElementById("assetUploads");
+  await queue.children[0].querySelector("button").click();
+  await work;
+  assert.deepEqual(cancelled, ["a"]);
+  assert.deepEqual(uploaded, ["a", "b"]);
+  assert.ok(queue.children[0].textContent.includes("已完成并保留"));
+  assert.ok(queue.children[1].textContent.includes("已保存"));
+  assert.ok(
+    dom.document.getElementById("assetStatus").textContent.includes("2/2"),
+  );
+});
+
+test("manual retry of uncertain completion updates the original upload row", async () => {
+  const dom = createDomFixture(),
+    completions = [];
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: async () => ({ items: [{ index: 0, uploadId: "original" }] }),
+    complete: async (id) => {
+      completions.push(id);
+      if (completions.length < 3) throw new TypeError("lost response");
+      return { state: "completed" };
+    },
+  };
+  const controller = createAssetLibrary({
+    document: dom.document,
+    api,
+    downloadFile: async () => {},
+  });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  await controller.upload([new File(["a"], "a.png")]);
+  const row = dom.document.getElementById("assetUploads").children[0];
+  await row
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "重试完成确认")
+    .click();
+  assert.deepEqual(completions, ["original", "original", "original"]);
+  assert.ok(row.textContent.includes("已保存"));
+  assert.equal(
+    row.querySelectorAll("button").some((b) => !b.hidden),
+    false,
+  );
+});
+
+test("individual cancellation aborts only its active transfer", async () => {
+  const dom = createDomFixture(),
+    transfers = [],
+    cancelled = [];
+  let start;
+  const ready = new Promise((resolve) => {
+    start = resolve;
+  });
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: async () => ({
+      items: [
+        { index: 0, uploadId: "a" },
+        { index: 1, uploadId: "b" },
+      ],
+    }),
+    complete: async () => ({ state: "completed" }),
+    cancelUpload: async (id) => {
+      cancelled.push(id);
+      return { state: "cancelled" };
+    },
+  };
+  const controller = createAssetLibrary({
+    document: dom.document,
+    api,
+    downloadFile: async (ticket, _file, signal) => {
+      transfers.push(ticket.uploadId);
+      if (ticket.uploadId === "a") {
+        start();
+        await new Promise((_resolve, reject) =>
+          signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("stopped", "AbortError")),
+            { once: true },
+          ),
+        );
+      }
+    },
+  });
+  controller.setContext({ userId: "owner", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  const work = controller.upload([
+    new File(["a"], "a.png"),
+    new File(["b"], "b.png"),
+  ]);
+  await ready;
+  const queue = dom.document.getElementById("assetUploads");
+  await queue.children[0].querySelector("button").click();
+  await work;
+  assert.deepEqual(cancelled, ["a"]);
+  assert.deepEqual(transfers, ["a", "b"]);
+  assert.ok(queue.children[0].textContent.includes("已取消"));
+  assert.ok(queue.children[1].textContent.includes("已保存"));
+});
+
+test("an old account upload cannot hide the new account transfer controls", async () => {
+  const dom = createDomFixture(),
+    resolvers = [];
+  const api = {
+    nodes: async () => ({ items: [], breadcrumbs: [], nextCursor: null }),
+    uploads: () =>
+      new Promise((resolve) => {
+        resolvers.push(resolve);
+      }),
+  };
+  const controller = createAssetLibrary({ document: dom.document, api });
+  controller.setContext({ userId: "first", mode: "dev" });
+  controller.activate(true, "library");
+  await tick();
+  const oldWork = controller.upload([new File(["a"], "old.png")]);
+  controller.setContext({ userId: "second", mode: "dev" });
+  await tick();
+  const newWork = controller.upload([new File(["b"], "new.png")]);
+  assert.equal(dom.document.getElementById("assetCancelTask").hidden, false);
+  resolvers[0]({ items: [{ index: 0, uploadId: "old" }] });
+  await oldWork;
+  assert.equal(dom.document.getElementById("assetCancelTask").hidden, false);
+  resolvers[1]({
+    items: [{ index: 0, error: { code: "UPLOAD_TYPE_INVALID" } }],
+  });
+  await newWork;
+  assert.equal(dom.document.getElementById("assetCancelTask").hidden, true);
 });
 
 test("unknown certification sessions persist only local IDs and resume by querying the original session", async () => {

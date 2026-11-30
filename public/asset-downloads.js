@@ -137,51 +137,113 @@ export async function streamAssetZip({
           Date.parse(ticket.expiresAt) <= Date.now() + 15000
         )
           ticket = await renew();
-        let response = await fetchFile(safeMediaUrl(ticket.downloadUrl), {
-          credentials: "omit",
-          signal,
-          cache: "no-store",
-        });
-        if (response.status === 401 || response.status === 403) {
-          await response.body?.cancel();
-          ticket = await renew();
-          response = await fetchFile(safeMediaUrl(ticket.downloadUrl), {
-            credentials: "omit",
-            signal,
-            cache: "no-store",
-          });
-        }
-        if (!response.ok || !response.body) {
-          await response.body?.cancel();
-          fail(`文件读取失败（HTTP ${response.status}）`);
-        }
-        const reader = response.body.getReader(),
-          sha = new AssetSha256();
-        try {
-          while (true) {
-            signal?.throwIfAborted();
-            const { done, value } = await reader.read();
-            if (done) break;
-            read += value.length;
-            if (read > size) fail("文件大小与下载清单不一致");
-            crc = crcUpdate(crc, value);
-            sha.update(value);
-            await write(value);
-            transferred += value.length;
-            onProgress({
-              transferred,
-              totalBytes: manifest.totalBytes,
-              complete,
-              fileCount: manifest.files.length,
-              path: item.path,
+        const sha = new AssetSha256();
+        let attempts = 0,
+          renewedAfterRejection = false,
+          finished = false;
+        while (!finished && attempts < 3) {
+          signal?.throwIfAborted();
+          attempts++;
+          let response;
+          try {
+            response = await fetchFile(safeMediaUrl(ticket.downloadUrl), {
+              credentials: "omit",
+              signal,
+              cache: "no-store",
+              ...(read ? { headers: { Range: `bytes=${read}-` } } : {}),
             });
+          } catch (error) {
+            if (
+              signal?.aborted ||
+              error.name === "AbortError" ||
+              attempts === 3
+            )
+              throw error;
+            continue;
           }
-          if (read !== size || sha.hex() !== item.sha256)
-            fail("文件完整性校验失败，已中止 ZIP");
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
+          if (
+            (response.status === 401 || response.status === 403) &&
+            !renewedAfterRejection
+          ) {
+            await response.body?.cancel();
+            renewedAfterRejection = true;
+            ticket = await renew();
+            continue;
+          }
+          if (!response.ok || !response.body) {
+            await response.body?.cancel();
+            if (
+              (response.status === 408 ||
+                response.status === 429 ||
+                response.status >= 500) &&
+              attempts < 3
+            )
+              continue;
+            fail(`文件读取失败（HTTP ${response.status}）`);
+          }
+          if (read) {
+            const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(
+              response.headers.get("content-range") || "",
+            );
+            if (
+              response.status !== 206 ||
+              !range ||
+              BigInt(range[1]) !== BigInt(read) ||
+              BigInt(range[2]) !== BigInt(size - 1) ||
+              BigInt(range[3]) !== BigInt(size)
+            ) {
+              await response.body.cancel();
+              fail("文件续读范围无效，已中止 ZIP");
+            }
+          }
+          const reader = response.body.getReader();
+          let ended = false;
+          try {
+            while (true) {
+              signal?.throwIfAborted();
+              let part;
+              try {
+                part = await reader.read();
+              } catch (error) {
+                if (
+                  signal?.aborted ||
+                  error.name === "AbortError" ||
+                  attempts === 3 ||
+                  read >= size
+                )
+                  throw error;
+                break;
+              }
+              if (part.done) {
+                ended = true;
+                break;
+              }
+              const value = part.value;
+              read += value.length;
+              if (read > size) fail("文件大小与下载清单不一致");
+              crc = crcUpdate(crc, value);
+              sha.update(value);
+              await write(value);
+              transferred += value.length;
+              onProgress({
+                transferred,
+                totalBytes: manifest.totalBytes,
+                complete,
+                fileCount: manifest.files.length,
+                path: item.path,
+              });
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
+          }
+          if (ended && read === size) {
+            if (sha.hex() !== item.sha256)
+              fail("文件完整性校验失败，已中止 ZIP");
+            finished = true;
+          }
         }
+        if (!finished) fail("文件读取未完成，已中止 ZIP");
         complete++;
       }
       crc = (crc ^ 0xffffffff) >>> 0;

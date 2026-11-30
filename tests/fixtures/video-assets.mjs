@@ -84,7 +84,7 @@ export async function createFixtureVideo({
     store,
     () => provider,
     { wake() {} },
-    resolver.resolve,
+    resolver.snapshot,
   );
   const handler = (
     await load("src/generations/video-http.ts")

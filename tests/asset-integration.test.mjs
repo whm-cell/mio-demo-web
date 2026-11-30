@@ -310,10 +310,42 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
     ]);
     assert.equal(manifest.fileCount, 3);
     const chunks = [];
-    let closed = false;
+    let closed = false,
+      interrupted = false,
+      resumed = false;
     await streamAssetZip({
       manifest,
       resolve: assetApi.resolve,
+      fetchFile: async (url, options) => {
+        const response = await fetch(url, options);
+        if (options.headers?.Range) {
+          resumed = true;
+          return response;
+        }
+        if (interrupted) return response;
+        interrupted = true;
+        const reader = response.body.getReader();
+        let sent = false;
+        return new Response(
+          new ReadableStream({
+            async pull(controller) {
+              if (sent) {
+                await reader.cancel();
+                controller.error(
+                  new TypeError("simulated connection interruption"),
+                );
+                return;
+              }
+              const { value, done } = await reader.read();
+              assert.equal(done, false);
+              assert.ok(value.length > 8);
+              sent = true;
+              controller.enqueue(value.subarray(0, 8));
+            },
+          }),
+          { status: response.status, headers: response.headers },
+        );
+      },
       writable: {
         write: async (bytes) => chunks.push(Buffer.from(bytes)),
         close: async () => {
@@ -323,6 +355,7 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
       },
     });
     assert.equal(closed, true);
+    assert.equal(resumed, true);
     const zip = join(directory, "actual-services.zip");
     await writeFile(zip, Buffer.concat(chunks));
     const extracted = JSON.parse(
@@ -343,11 +376,98 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
       projectName: "导入画布",
       sources: picked.map((item) => item.source),
     };
+    const projectInput = { requestId: randomUUID(), name: "空白项目" };
+    const newProject = await assetApi.createCanvasProject(projectInput);
+    assert.deepEqual(
+      await assetApi.createCanvasProject(projectInput),
+      newProject,
+    );
+    const blank = await assetApi.canvas(newProject.firstCanvasId);
+    assert.deepEqual(blank.document.records, []);
+    const secondInput = {
+      requestId: randomUUID(),
+      projectId: newProject.projectId,
+      title: "第二张",
+    };
+    const second = await assetApi.createCanvas(secondInput);
+    assert.deepEqual(await assetApi.createCanvas(secondInput), second);
+    assert.ok(
+      (
+        await assetApi.projectCanvases({ projectId: newProject.projectId })
+      ).items.some((item) => item.id === second.id),
+    );
     const imported = await assetApi.importCanvas(canvasInput);
     assert.equal(imported.inputToNode.length, 2);
     assert.deepEqual(await assetApi.importCanvas(canvasInput), imported);
     const actualCanvas = await assetApi.canvas(imported.canvasId);
     assert.equal(actualCanvas.document.records.length, 2);
+    const renameCanvas = {
+      requestId: randomUUID(),
+      baseRevision: actualCanvas.revision,
+      title: "新画布名",
+    };
+    const renamedCanvas = await assetApi.saveCanvas(
+      imported.canvasId,
+      renameCanvas,
+    );
+    assert.equal(renamedCanvas.title, "新画布名");
+    assert.deepEqual(
+      await assetApi.saveCanvas(imported.canvasId, renameCanvas),
+      renamedCanvas,
+    );
+    await assert.rejects(
+      assetApi.saveCanvas(imported.canvasId, {
+        ...renameCanvas,
+        requestId: randomUUID(),
+      }),
+      (error) => error.code === "REVISION_CONFLICT",
+    );
+    assert.equal((await assetApi.canvas(imported.canvasId)).title, "新画布名");
+    const updatedDocument = structuredClone(actualCanvas.document);
+    updatedDocument.records[0].props.label = "修改后的节点";
+    const nodeSave = {
+      requestId: randomUUID(),
+      baseRevision: renamedCanvas.revision,
+      document: updatedDocument,
+    };
+    await assetApi.saveCanvas(imported.canvasId, nodeSave);
+    assert.deepEqual(
+      (await assetApi.canvas(imported.canvasId)).document,
+      updatedDocument,
+    );
+    await assert.rejects(
+      assetApi.saveCanvas(imported.canvasId, {
+        ...nodeSave,
+        requestId: randomUUID(),
+      }),
+      (error) => error.code === "REVISION_CONFLICT",
+    );
+    actualCanvas.document = updatedDocument;
+    const projects = await assetApi.canvasProjects({ limit: 50 });
+    assert.ok(
+      projects.items.some((item) => item.projectId === imported.projectId),
+    );
+    const canvases = await assetApi.projectCanvases({
+      projectId: imported.projectId,
+      limit: 50,
+    });
+    assert.ok(canvases.items.some((item) => item.id === imported.canvasId));
+    const savedResults = await Promise.all(
+      imported.inputToNode.map((entry) =>
+        assetApi.canvasResults(imported.canvasId, entry.nodeId),
+      ),
+    );
+    assert.deepEqual(
+      savedResults.map((page) => page.currentResult.assetId),
+      imported.inputToNode.map((entry) => entry.assetId),
+    );
+    const canvasMedia = await assetApi.canvasResolve(
+      imported.canvasId,
+      imported.inputToNode.map((entry) => entry.assetId),
+    );
+    assert.ok(
+      canvasMedia.items.every((item) => item.available && item.downloadUrl),
+    );
     const holds = await fixture.pool.query(
       "SELECT count(*)::int AS count FROM mio_library_references WHERE consumer_kind='canvas-result' AND owner_id='fixture-user'",
     );
@@ -436,6 +556,15 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
     assert.deepEqual(
       (await assetApi.canvas(imported.canvasId)).document,
       actualCanvas.document,
+    );
+    const heldAfterDeletion = await assetApi.canvasResolve(
+      imported.canvasId,
+      imported.inputToNode.map((entry) => entry.assetId),
+    );
+    assert.ok(
+      heldAfterDeletion.items.every(
+        (item) => item.available && item.downloadUrl,
+      ),
     );
     const afterDeleteHolds = (
       await fixture.pool.query(
@@ -606,6 +735,50 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
       )
     ).rows[0];
     assert.equal(finalizedTree.state, "purged");
+    const uploadDom = createDomFixture();
+    let uploadTickets;
+    const uploadController = createAssetLibrary({
+      document: uploadDom.document,
+      api: {
+        ...assetApi,
+        uploads: async (input, options) => {
+          const result = await assetApi.uploads(input, options);
+          uploadTickets = result.items;
+          return result;
+        },
+      },
+    });
+    uploadController.setContext({
+      userId: "fixture-user",
+      sessionId: "fixture-session",
+      mode: "dev",
+    });
+    uploadController.activate(true, "library");
+    await loaded(uploadController);
+    const uploadWork = uploadController.upload([
+      new File([content], "取消的.png", { type: "image/png" }),
+      new File([content], "保留的.png", { type: "image/png" }),
+    ]);
+    const uploadRows = uploadDom.document.getElementById("assetUploads");
+    await uploadRows.children[0].querySelector("button").click();
+    await uploadWork;
+    const sessionStates = await fixture.pool.query(
+      "SELECT asset_id,state FROM mio_personal_uploads WHERE asset_id=ANY($1::uuid[]) ORDER BY asset_id",
+      [uploadTickets.map((item) => item.uploadId)],
+    );
+    const stateById = new Map(
+      sessionStates.rows.map((row) => [row.asset_id, row.state]),
+    );
+    assert.equal(stateById.get(uploadTickets[0].uploadId), "cancelled");
+    assert.equal(stateById.get(uploadTickets[1].uploadId), "completed");
+    assert.ok(
+      uploadController.state.items.some((item) => item.name === "保留的.png"),
+    );
+    assert.ok(
+      !uploadController.state.items.some((item) => item.name === "取消的.png"),
+    );
+    uploadController.activate(false);
+    uploadController.setContext({ mode: "dev", userId: null });
     cookie = "";
     await assert.rejects(assetApi.nodes(), (error) => error.status === 401);
   } finally {
