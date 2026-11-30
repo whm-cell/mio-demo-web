@@ -11,6 +11,13 @@ import { assetApi, putPersonalFile } from "../public/asset-api.js";
 import { streamAssetZip } from "../public/asset-downloads.js";
 import { createAssetPicker } from "../public/asset-picker.js";
 import { createDomFixture } from "./fixtures/dom.mjs";
+import { appendVideoAssetField } from "../public/video-assets.js";
+import { getAssetPicker } from "../public/asset-picker.js";
+import {
+  createVideoJob,
+  getVideoCapabilities,
+  getVideoJob,
+} from "../public/api.js";
 
 async function loaded(picker) {
   const until = Date.now() + 5000;
@@ -20,7 +27,10 @@ async function loaded(picker) {
 }
 
 test("frontend clients and same-origin proxy drive real PG asset services, private bytes, canvas references and recycle restore", async () => {
-  const fixture = await createAssetBackend({ deletionsEnabled: true }),
+  const fixture = await createAssetBackend({
+      deletionsEnabled: true,
+      videoEnabled: true,
+    }),
     originalFetch = globalThis.fetch;
   let proxy,
     base,
@@ -178,6 +188,95 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
         )
       ).rows,
       beforePick,
+    );
+    const videoCaps = await getVideoCapabilities(fixture.videoModelRef);
+    const videoDom = createDomFixture(),
+      videoDoc = videoDom.document;
+    const videoPicker = getAssetPicker(videoDoc);
+    videoPicker.setContext({
+      userId: "fixture-user",
+      sessionId: "fixture-session",
+      mode: "dev",
+    });
+    const videoContainer = videoDoc.createElement("div");
+    const videoField = appendVideoAssetField({
+      container: videoContainer,
+      document: videoDoc,
+      key: "references",
+      mode: "full",
+      parameters: videoCaps.modes.find((row) => row.mode === "full").parameters,
+      onError: (error) => assert.fail(error),
+    });
+    videoContainer.children[0].isConnected = true;
+    for (const text of ["选择图片", "选择音频"]) {
+      await videoContainer
+        .querySelectorAll("button")
+        .find((button) => button.textContent === text)
+        .click();
+      await loaded(videoPicker);
+      const check = videoDoc
+        .getElementById("assetPickerGrid")
+        .querySelectorAll("input")[0];
+      check.checked = true;
+      await check.dispatch("change");
+      await videoDoc.getElementById("assetPickerAccept").click();
+      const deadline = Date.now() + 5000;
+      while (videoPicker.state.open && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(videoPicker.state.open, false);
+    }
+    assert.deepEqual(
+      (
+        await fixture.pool.query(
+          "SELECT * FROM mio_library_references ORDER BY id",
+        )
+      ).rows,
+      beforePick,
+    );
+    const videoInput = {
+      requestId: randomUUID(),
+      modelRef: fixture.videoModelRef,
+      expectedCapabilitiesVersion: videoCaps.capabilitiesVersion,
+      parameters: {
+        mode: "full",
+        prompt: "参考晨光与配音",
+        references: videoField.read(),
+      },
+    };
+    const videoJob = await createVideoJob(videoInput);
+    assert.equal(videoJob.state, "accepted");
+    assert.deepEqual(
+      videoJob.effectiveParameters.references,
+      videoInput.parameters.references,
+    );
+    assert.deepEqual(await createVideoJob(videoInput), videoJob);
+    assert.equal((await getVideoJob(videoJob.id)).id, videoJob.id);
+    const videoHolds = (
+      await fixture.pool.query(
+        "SELECT asset_id,position_key FROM mio_library_references WHERE consumer_kind='video-generation-task' AND resource_id=$1 ORDER BY position_key",
+        [videoJob.id],
+      )
+    ).rows;
+    assert.deepEqual(
+      videoHolds.map((row) => row.asset_id),
+      videoInput.parameters.references.map((row) => row.assetId),
+    );
+    assert.deepEqual(
+      videoHolds.map((row) => row.position_key),
+      ["input:0", "input:1"],
+    );
+    await assert.rejects(
+      createVideoJob({
+        ...videoInput,
+        requestId: randomUUID(),
+        parameters: {
+          ...videoInput.parameters,
+          references: [
+            { ...videoInput.parameters.references[0], role: "wrong-role" },
+          ],
+        },
+      }),
+      (error) => error.status === 400,
     );
     const content = await readFile(
       new URL("./fixtures/sample.png", import.meta.url),

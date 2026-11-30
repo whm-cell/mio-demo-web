@@ -7,6 +7,7 @@ import {
   listVideoModels,
 } from "./api.js";
 import { getAssetPicker } from "./asset-picker.js";
+import { appendVideoAssetField } from "./video-assets.js";
 import { descriptorFor, descriptorOptions } from "./video-capabilities.js";
 
 const MODE_LABELS = {
@@ -411,15 +412,13 @@ function appendJsonField(container, key, descriptor, controls) {
   const config = isRecord(descriptor) ? descriptor : {};
   const wrapper = node("label", "field field-full");
   const jsonExamples = {
-    references: '[{"assetId":"…","mediaType":"image","role":"reference"}]',
-    subjects: '[{"name":"主角","images":[{"assetId":"…"}]}]',
     shots: '[{"prompt":"镜头描述","durationSeconds":3}]',
     multiframeSegments:
       '[{"prompt":"镜头描述","keyImage":{"assetId":"…"},"durationSeconds":3}]',
   };
   wrapper.append(node("span", "field-label", config.label || `${key}（JSON）`));
   const textarea = document.createElement("textarea");
-  textarea.rows = key === "subjects" || key === "multiframeSegments" ? 5 : 3;
+  textarea.rows = key === "multiframeSegments" ? 5 : 3;
   textarea.spellcheck = false;
   textarea.required = config.required === true;
   textarea.placeholder =
@@ -471,21 +470,27 @@ function renderModeFields() {
     appendField(container, key, descriptor, controls);
   }
 
-  const structuredKeys = [
-    "references",
-    "subjects",
-    "shots",
-    "multiframeSegments",
-  ];
+  const assetKey =
+    modeEntry.mode === "reference_subjects"
+      ? "subjects"
+      : ["full", "video_ref", "video_edit"].includes(modeEntry.mode)
+        ? "references"
+        : null;
+  if (assetKey)
+    controls.set(
+      assetKey,
+      appendVideoAssetField({
+        container,
+        key: assetKey,
+        parameters,
+        mode: modeEntry.mode,
+        onError: showNotice,
+      }),
+    );
+  const structuredKeys = ["shots", "multiframeSegments"];
   for (const key of structuredKeys) {
     const descriptor = descriptorFor(parameters, key);
-    const referenceMode =
-      key === "references" &&
-      ["full", "video_ref", "video_edit"].includes(modeEntry.mode);
-    const subjectMode =
-      key === "subjects" && modeEntry.mode === "reference_subjects";
-    if (!descriptorSupported(descriptor) && !referenceMode && !subjectMode)
-      continue;
+    if (!descriptorSupported(descriptor)) continue;
     appendJsonField(container, key, descriptor, controls);
   }
 
@@ -906,6 +911,7 @@ async function queryJob(id) {
 }
 
 function readControlValue(key, record) {
+  if (record.read) return record.read();
   const control = record.control;
   if (record.json) {
     const raw = control.value.trim();
@@ -1055,7 +1061,9 @@ function syncHashRoute() {
 function bind() {
   document.addEventListener("mio:asset-context-change", () => {
     for (const record of el("videoModeFields")._videoControls?.values() || [])
-      if (record.frame) record.clear();
+      if (record.clear) record.clear();
+    el("videoSubmitConfirm").checked = false;
+    updateSubmitAvailability();
   });
   window.addEventListener("hashchange", syncHashRoute);
   el("videoRefreshModelsBtn").addEventListener(

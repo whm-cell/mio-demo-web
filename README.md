@@ -140,6 +140,8 @@ DEMO_PORT=4321 MIO_DEV_ORIGIN=http://127.0.0.1:4322 node server.mjs --mode dev
 
 侧栏「资产库」进入 `#assets/history`，支持生成历史、我的资产、Seedance 认证素材库及回收站。已接入真实后端的目录整理、私有直传、保存副本、新画布导入、单文件下载、流式 ZIP 与已有回收批次恢复。运行方式、接口边界和验收结果见 [资产库接入记录](docs/asset-library-integration.md)。
 
+视频工作台 `#video` 的首尾帧、完整参考、视频参考/编辑及主体参考已接入统一资产选择器。按当前模型发布的容量选择图片、视频、音频，支持参考排序和命名主体图片组；提交使用稳定资产 ID，无需手填参考素材 JSON。隔离走查可给资产夹具添加 `--video-inputs`：使用真实视频准入服务与 PostgreSQL 保存任务和输入引用，供应商元数据为测试替身且不执行付费生成。
+
 ```sh
 npm run test:assets
 npm run test:assets:integration

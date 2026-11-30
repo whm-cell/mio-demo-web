@@ -1414,7 +1414,10 @@ function createMockDomEnv() {
 
   const head = new MockElement('head');
 
+  const documentEvents = new EventTarget();
   const documentMock = {
+    addEventListener: documentEvents.addEventListener.bind(documentEvents),
+    dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents),
     head,
     body: new MockElement('body'),
     getElementById(id) {

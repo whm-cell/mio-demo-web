@@ -360,7 +360,9 @@ body[data-workspace="assets"] [data-audio-only] {
 .asset-picker-dialog {
   width: min(720px, calc(100vw - 32px));
 }
-.asset-dialog-heading, .asset-dialog-actions, .asset-picker-selected {
+.asset-dialog-heading,
+.asset-dialog-actions,
+.asset-picker-selected {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -412,4 +414,34 @@ body[data-workspace="assets"] [data-audio-only] {
 }
 .asset-card:focus-visible {
   outline: 3px solid var(--primary);
+}
+
+.video-asset-field {
+  min-width: 0;
+  grid-column: 1 / -1;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+.video-asset-actions,
+.video-asset-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.video-asset-item span {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.video-subject {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.video-subject label {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
 }

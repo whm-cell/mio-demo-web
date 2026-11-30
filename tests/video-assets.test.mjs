@@ -172,6 +172,8 @@ test("video first and last frames use the shared picker and submit stable asset 
       assert.equal(record.source, null);
     }
     assert.doesNotMatch(fields.textContent, /首帧\.png|尾帧\.png/);
+    assert.equal(doc.getElementById("videoSubmitConfirm").checked, false);
+    assert.equal(doc.getElementById("videoSubmitBtn").disabled, true);
   } finally {
     getAssetPicker(doc).close();
     for (const [name, value] of Object.entries(original)) {

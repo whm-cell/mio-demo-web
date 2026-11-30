@@ -9,13 +9,17 @@ import { parseEnv } from "node:util";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAudioFixture, fixturePng } from "./audio-backend.mjs";
+import { createFixtureVideo } from "./video-assets.mjs";
 
 const backend = new URL("../../../mio/", import.meta.url);
 const require = createRequire(new URL("package.json", backend));
 const { Pool } = require("pg");
 const load = (path) => import(new URL(path, backend));
 
-export async function createAssetBackend({ deletionsEnabled = false } = {}) {
+export async function createAssetBackend({
+  deletionsEnabled = false,
+  videoEnabled = false,
+} = {}) {
   let regressionUrl = process.env.MIO_TEST_DATABASE_URL;
   if (!regressionUrl)
     regressionUrl = parseEnv(
@@ -40,7 +44,7 @@ export async function createAssetBackend({ deletionsEnabled = false } = {}) {
   const resources = [];
   const owner = "fixture-user",
     secret = "isolated-frontend-asset-test-secret";
-  let origin, handlers;
+  let origin, handlers, video;
   const send = (res, status, body) => {
     res.writeHead(status, {
       "content-type": "application/json",
@@ -60,6 +64,7 @@ export async function createAssetBackend({ deletionsEnabled = false } = {}) {
   const objects = {
     uploadUrl: (key) => signed(key),
     downloadUrl: (key) => signed(key),
+    materialUrl: (key) => signed(key),
     downloadTicket: (key) => ({
       downloadUrl: signed(key),
       expiresAt: new Date(Date.now() + 300000).toISOString(),
@@ -129,6 +134,23 @@ export async function createAssetBackend({ deletionsEnabled = false } = {}) {
         return handlers.deletions(req, res);
       if (url.pathname === "/api/v1/asset-history")
         return handlers.history(req, res);
+      if (
+        video &&
+        (url.pathname.startsWith("/api/v1/compute/videos") ||
+          url.pathname.startsWith("/api/v1/compute/video-capabilities/"))
+      )
+        return video.handler(req, res);
+      if (
+        video &&
+        url.pathname === "/api/v1/providers/onelink/models" &&
+        url.searchParams.get("category") === "video"
+      ) {
+        if (
+          !(await identity(new Headers({ cookie: req.headers.cookie || "" })))
+        )
+          return send(res, 401, { error: { code: "UNAUTHORIZED" } });
+        return send(res, 200, { items: [video.model] });
+      }
       if (url.pathname.startsWith("/api/v1/personal-library/"))
         return handlers.personal(req, res);
       if (url.pathname.startsWith("/api/v1/downloads/"))
@@ -169,6 +191,16 @@ export async function createAssetBackend({ deletionsEnabled = false } = {}) {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     origin = `http://127.0.0.1:${server.address().port}`;
+    if (videoEnabled) {
+      video = await createFixtureVideo({
+        pool,
+        databaseURL: database.url,
+        objects,
+        identity,
+        origin,
+      });
+      resources.push(video);
+    }
     const history = await (
       await load("src/asset-library/history.ts")
     ).createHistoryStore(database.url, secret, objects);
@@ -277,7 +309,15 @@ export async function createAssetBackend({ deletionsEnabled = false } = {}) {
       "INSERT INTO mio_library_recycle_batches(id,owner_id,history_id,state,deleted_at,expires_at) SELECT $1,owner_id,id,'open',deleted_at,deleted_at+interval '30 days' FROM mio_library_history WHERE id=$2",
       [randomUUID(), historyId],
     );
-    return { origin, pool, close, folderId: folder.folderId, database, media };
+    return {
+      origin,
+      pool,
+      close,
+      folderId: folder.folderId,
+      database,
+      media,
+      videoModelRef: video?.modelRef,
+    };
   } catch (error) {
     await close();
     throw error;
@@ -290,6 +330,7 @@ if (
 ) {
   const fixture = await createAssetBackend({
     deletionsEnabled: process.argv.includes("--enable-deletions"),
+    videoEnabled: process.argv.includes("--video-inputs"),
   });
   console.log(
     JSON.stringify({
