@@ -399,13 +399,15 @@
           <button id="assetCertify" class="btn btn-secondary btn-xs" type="button" disabled>导入认证素材</button>
           <button id="assetDownload" class="btn btn-primary btn-xs" type="button" disabled>下载 / ZIP</button>
           <button id="assetDelete" class="btn btn-secondary btn-xs" type="button" disabled>移入回收站</button>
+          <button id="assetPurge" class="btn btn-secondary btn-xs" type="button" hidden disabled>彻底删除所选</button>
+          <button id="assetEmpty" class="btn btn-secondary btn-xs" type="button" hidden disabled>清空回收站</button>
           <button id="assetRestore" class="btn btn-primary btn-xs" type="button" hidden disabled>恢复所选</button>
         </div>
         <div id="assetStatus" class="asset-status" role="status" aria-live="polite" hidden></div>
         <div class="asset-actions"><button id="assetRetry" class="btn btn-secondary btn-xs" type="button" hidden>重试上次操作</button><button id="assetCancelTask" class="btn btn-secondary btn-xs" type="button" hidden>停止传输</button></div>
         <progress id="assetProgress" class="asset-progress" max="1" value="0" aria-label="文件下载进度" hidden></progress>
         <div id="assetUploads" class="asset-upload-list" aria-label="上传队列" aria-live="polite" hidden></div>
-        <div id="assetOperations" class="asset-upload-list" aria-label="已受理的认证操作" aria-live="polite" hidden></div>
+        <div id="assetOperations" class="asset-upload-list" aria-label="已受理的资产操作" aria-live="polite" hidden></div>
         <section id="assetContent" role="tabpanel" aria-labelledby="assetTab-history">
           <div id="assetGrid" class="asset-grid"></div>
           <div id="assetEmpty" class="asset-empty" hidden><strong id="assetEmptyTitle"></strong><p id="assetEmptyText" class="muted small"></p><button id="assetLogin" class="btn btn-primary btn-sm" type="button" hidden>前往登录</button></div>

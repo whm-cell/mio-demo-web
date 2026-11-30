@@ -74,11 +74,15 @@ export function createAssetLibrary({
     retry: null,
     operations: [],
     deletions: null,
+    recycle: null,
   };
   let queryController = new AbortController(),
     taskController = new AbortController(),
     pickerController = null,
-    dialogResolve = null;
+    dialogResolve = null,
+    recyclePollTimer = null,
+    recyclePollAttempts = 0,
+    operationController = new AbortController();
   const node = (tag, text, className) => {
     const value = doc.createElement(tag);
     if (text !== undefined) value.textContent = text;
@@ -98,6 +102,10 @@ export function createAssetLibrary({
   }
   function errorText(error) {
     const messages = {
+      RECYCLE_DISABLED: "彻底删除与清空尚未开放。",
+      OPERATION_NOT_FOUND: "未找到当前账号的操作记录。",
+      RECYCLE_CONFLICT: "回收批次状态已改变，请刷新后重试。",
+      RECYCLE_RETRY_REQUIRED: "部分批次待核实，后台将稍后重试。",
       DELETION_DISABLED: "删除入口尚未开放，需先完成引用保护验收。",
       DELETION_UNAVAILABLE: "删除服务暂不可用，可使用原请求重试。",
       SUBTREE_LIMIT_EXCEEDED: "一次最多处理 1000 个文件和目录，请拆分选择。",
@@ -151,6 +159,7 @@ export function createAssetLibrary({
       "assetCopy",
       "assetCanvas",
       "assetRestore",
+      "assetPurge",
       "assetDelete",
       "assetCertify",
     ])
@@ -176,6 +185,10 @@ export function createAssetLibrary({
         ? "完成引用保护验收并由后端开放后可用"
         : "移入回收站，30 天内可恢复";
     el("assetRestore").hidden = state.tab !== "recycle";
+    el("assetPurge").hidden = el("assetEmpty").hidden = state.tab !== "recycle";
+    el("assetPurge").disabled ||= state.recycle?.purge !== true;
+    el("assetEmpty").disabled =
+      !available || state.recycle?.empty !== true || !state.items.length;
     el("assetDownload").hidden =
       el("assetCanvas").hidden =
       el("assetCertify").hidden =
@@ -205,7 +218,9 @@ export function createAssetLibrary({
     );
     el("assetPolicy").textContent =
       state.tab === "recycle"
-        ? "当前后端已开放已有批次的恢复；彻底删除与清空待引用对账完成后开放。"
+        ? state.recycle?.empty === true
+          ? "回收批次保留 30 天。彻底删除或清空后不可恢复；独立副本及作品引用继续保留。"
+          : "当前可恢复已有批次；彻底删除与清空待后端完成引用保护验收后开放。"
         : state.deletions?.[
               state.tab === "history" ? "history" : "personal"
             ] === true
@@ -281,6 +296,7 @@ export function createAssetLibrary({
       const capability = await capabilities;
       if (epoch !== state.epoch || signal.aborted) return;
       state.deletions = capability.deletions;
+      state.recycle = capability.recycle || null;
       controls();
       state.items = more ? [...state.items, ...page.items] : page.items;
       state.cursor = page.nextCursor;
@@ -473,6 +489,9 @@ export function createAssetLibrary({
         ),
       );
     if (state.tab === "recycle") {
+      const purge = button("彻底删除", () => void finalizeRecycle([item]));
+      purge.disabled = state.busy || state.recycle?.purge !== true;
+      actions.append(purge);
       const b = button("恢复", () => void restore([item]));
       b.disabled = item.remainingDays <= 0;
       actions.append(b);
@@ -986,7 +1005,8 @@ export function createAssetLibrary({
       showError(error);
     }
   }
-  const operationKey = () => "mio.asset-operations:" + state.contextKey;
+  const operationKey = () =>
+    "mio.asset-operations:" + (state.storageKey || state.contextKey);
   function rememberOperation(value, kind = "operation") {
     const id = value.operationId || value.sessionId;
     if (!id) return;
@@ -996,6 +1016,13 @@ export function createAssetLibrary({
         kind,
         state: value.state,
         errorCode: value.errorCode || null,
+        ...(kind === "recycle-empty"
+          ? {
+              totalCount: value.totalCount,
+              processedCount: value.processedCount,
+              failedCount: value.failedCount,
+            }
+          : {}),
         groupId: value.groupId || null,
         launchUrl: kind === "auth" && value.launchUrl ? value.launchUrl : null,
       },
@@ -1033,9 +1060,22 @@ export function createAssetLibrary({
       row.append(
         node(
           "span",
-          `${operation.kind === "auth" ? "真人认证" : "素材操作"} · ${states[operation.state] || operation.state}${operation.errorCode ? " · " + operation.errorCode : ""}`,
+          `${operation.kind === "recycle-empty" ? "清空回收站" : operation.kind === "auth" ? "真人认证" : "素材操作"} · ${states[operation.state] || operation.state}${operation.errorCode ? " · " + operation.errorCode : ""}`,
         ),
       );
+      if (operation.kind === "recycle-empty") {
+        row.append(
+          node(
+            "span",
+            `已处理 ${operation.processedCount || 0} / ${operation.totalCount || 0} 个批次${operation.failedCount ? `，${operation.failedCount} 项待核实，后台稍后重试` : ""}`,
+          ),
+        );
+        const progress = node("progress");
+        progress.max = operation.totalCount || 1;
+        progress.value = operation.processedCount || 0;
+        progress.setAttribute("aria-label", "回收站清空进度");
+        row.append(progress);
+      }
       row.append(button("查询原操作", () => void queryOperation(operation)));
       if (operation.groupId)
         row.append(
@@ -1049,16 +1089,114 @@ export function createAssetLibrary({
   async function queryOperation(operation) {
     const result = await mutate(
       () =>
-        operation.kind === "auth"
-          ? api.refreshAuth(operation.id, options())
-          : api.operation(operation.id, options()),
+        operation.kind === "recycle-empty"
+          ? api.recycleOperation(operation.id, options())
+          : operation.kind === "auth"
+            ? api.refreshAuth(operation.id, options())
+            : api.operation(operation.id, options()),
       "已重新读取原操作状态",
       { retryable: false },
     );
     if (result) {
       rememberOperation(result, operation.kind);
+      if (operation.kind === "recycle-empty") {
+        recyclePollAttempts = 0;
+        scheduleRecyclePoll();
+      }
       if (operation.kind === "auth" && result.launchUrl) await showAuth(result);
     }
+  }
+  function scheduleRecyclePoll() {
+    clearTimeout(recyclePollTimer);
+    if (
+      !state.active ||
+      !state.userId ||
+      recyclePollAttempts >= 30 ||
+      !state.operations.some(
+        (item) => item.kind === "recycle-empty" && item.state !== "succeeded",
+      )
+    )
+      return;
+    recyclePollTimer = setTimeout(async () => {
+      const context = state.contextKey,
+        signal = operationController.signal;
+      recyclePollAttempts++;
+      let changed = false;
+      for (const item of [...state.operations]) {
+        if (item.kind !== "recycle-empty" || item.state === "succeeded")
+          continue;
+        try {
+          const result = await api.recycleOperation(item.id, { signal });
+          if (signal.aborted || context !== state.contextKey) return;
+          changed ||= result.processedCount !== item.processedCount;
+          rememberOperation(result, "recycle-empty");
+        } catch (error) {
+          if (signal.aborted || context !== state.contextKey) return;
+          // An unavailable status read cannot decide whether an accepted operation completed.
+          if (error.status === 401) return;
+        }
+      }
+      if (changed && state.tab === "recycle" && !state.busy) await load();
+      if (context === state.contextKey) scheduleRecyclePoll();
+    }, 2000);
+    recyclePollTimer?.unref?.();
+  }
+  async function finalizeRecycle(items, empty = false) {
+    if (
+      state.tab !== "recycle" ||
+      state.busy ||
+      state.recycle?.[empty ? "empty" : "purge"] !== true ||
+      (!empty && !items.length)
+    )
+      return;
+    const context = state.contextKey;
+    const input = {
+      requestId: crypto.randomUUID(),
+      ...(!empty ? { batchIds: items.map((item) => item.batchId) } : {}),
+    };
+    const accepted = await dialog(
+      empty ? "清空回收站" : "彻底删除",
+      (body) => {
+        body.append(
+          node(
+            "p",
+            empty
+              ? "将清空受理时回收站的全部开放批次，包含尚未加载的页面。之后新删除的条目不会加入本次清空。"
+              : `将彻底删除所选 ${items.length} 个批次，文件夹包含本批全部冻结成员。`,
+          ),
+        );
+        body.append(
+          node("p", "此操作不可恢复。已保存的独立副本和作品引用继续保留。"),
+        );
+        if (!empty) {
+          const list = node("ul");
+          for (const item of items) list.append(node("li", nameFor(item)));
+          body.append(list);
+        }
+      },
+      empty ? "确认清空" : "确认彻底删除",
+    );
+    if (!accepted || context !== state.contextKey || state.tab !== "recycle")
+      return;
+    await mutate(
+      async () => {
+        const result = await (empty
+          ? api.emptyRecycle(input, options())
+          : api.purge(input, options()));
+        if (context !== state.contextKey) return result;
+        // Persist acceptance inside the retryable closure, including lost-response retries.
+        if (empty) {
+          rememberOperation(result, "recycle-empty");
+          recyclePollAttempts = 0;
+          scheduleRecyclePoll();
+        }
+        return result;
+      },
+      (result) =>
+        empty
+          ? `清空已受理，共 ${result.totalCount} 个批次。可在操作记录查询进度。`
+          : `已彻底删除 ${result.items.length} 个批次。`,
+    );
   }
   async function syncGroup(groupId, cursor) {
     const result = await mutate(
@@ -1314,6 +1452,14 @@ export function createAssetLibrary({
     "click",
     () => void restore([...state.selected.values()]),
   );
+  el("assetPurge").addEventListener(
+    "click",
+    () => void finalizeRecycle([...state.selected.values()]),
+  );
+  el("assetEmpty").addEventListener(
+    "click",
+    () => void finalizeRecycle([], true),
+  );
   el("assetCanvas").addEventListener("click", () => void importCanvas());
   el("assetCertify").addEventListener("click", () => void certify());
   el("assetRetry").addEventListener("click", () => {
@@ -1353,9 +1499,11 @@ export function createAssetLibrary({
     upload,
     download,
     setContext(context) {
-      const key = `${context.mode || ""}:${context.userId || ""}`;
+      const storageKey = `${context.mode || ""}:${context.userId || ""}`;
+      const key = `${storageKey}:${context.sessionId || ""}`;
       if (key === state.contextKey) return;
       state.contextKey = key;
+      state.storageKey = storageKey;
       state.userId = context.userId || null;
       queryController.abort();
       taskController.abort();
@@ -1371,6 +1519,11 @@ export function createAssetLibrary({
       state.retry = null;
       state.operations = [];
       state.deletions = null;
+      state.recycle = null;
+      clearTimeout(recyclePollTimer);
+      operationController.abort();
+      operationController = new AbortController();
+      recyclePollAttempts = 0;
       try {
         const stored = JSON.parse(
           globalThis.sessionStorage?.getItem(operationKey()) || "[]",
@@ -1381,7 +1534,7 @@ export function createAssetLibrary({
               (item) =>
                 item &&
                 typeof item.id === "string" &&
-                ["auth", "operation"].includes(item.kind) &&
+                ["auth", "operation", "recycle-empty"].includes(item.kind) &&
                 typeof item.state === "string",
             )
             .slice(0, 30);
@@ -1390,6 +1543,7 @@ export function createAssetLibrary({
       }
       resetSelection();
       renderOperations();
+      scheduleRecyclePoll();
       el("assetUploads").replaceChildren();
       el("assetUploads").hidden = true;
       el("assetProgress").hidden = el("assetCancelTask").hidden = true;
@@ -1404,6 +1558,14 @@ export function createAssetLibrary({
         (!locateItemId && state.folderId !== folderId) ||
         state.groupId !== groupId;
       state.active = active;
+      if (!active) {
+        clearTimeout(recyclePollTimer);
+        operationController.abort();
+        operationController = new AbortController();
+      } else {
+        recyclePollAttempts = 0;
+        scheduleRecyclePoll();
+      }
       if (active) {
         state.tab = Object.hasOwn(titles, tab) ? tab : "history";
         if (changed) {

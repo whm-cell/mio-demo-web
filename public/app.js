@@ -243,7 +243,7 @@ const audioWorkspace = typeof document === 'undefined' ? null : createAudioChat(
 
 function syncAudioContext() {
   mediaPicker?.setContext({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode });
-  assetWorkspace?.setContext({ userId: state.me?.userId, mode: state.config?.mode });
+  assetWorkspace?.setContext({ userId: state.me?.userId, sessionId: state.me?.sessionId, mode: state.config?.mode });
   const providerSummary = document.getElementById('audioProviderSummary');
   providerSummary.textContent = !state.me ? '登录后开始音频对话、文字配音或声音复刻。'
     : state.provider?.hasKey ? 'OneLink Key 已配置。可分别选择对话模型、配音模型和音色。'

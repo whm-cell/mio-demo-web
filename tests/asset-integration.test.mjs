@@ -9,6 +9,7 @@ import test from "node:test";
 import { createAssetBackend } from "./fixtures/asset-backend.mjs";
 import { assetApi, putPersonalFile } from "../public/asset-api.js";
 import { streamAssetZip } from "../public/asset-downloads.js";
+import { createAssetLibrary } from "../public/asset-library.js";
 import { createAssetPicker } from "../public/asset-picker.js";
 import { createDomFixture } from "./fixtures/dom.mjs";
 import { appendVideoAssetField } from "../public/video-assets.js";
@@ -29,12 +30,14 @@ async function loaded(picker) {
 test("frontend clients and same-origin proxy drive real PG asset services, private bytes, canvas references and recycle restore", async () => {
   const fixture = await createAssetBackend({
       deletionsEnabled: true,
+      recycleEnabled: true,
       videoEnabled: true,
     }),
     originalFetch = globalThis.fetch;
   let proxy,
     base,
     cookie = "";
+  let recycleController;
   const directory = await mkdtemp(join(tmpdir(), "mio-assets-integration-"));
   try {
     proxy = spawn(process.execPath, ["server.mjs", "--mode", "dev"], {
@@ -473,9 +476,141 @@ test("frontend clients and same-origin proxy drive real PG asset services, priva
       ),
       true,
     );
+    // Finalization uses the same HTTP/proxy client; bytes and independent works remain intact.
+    assert.deepEqual((await assetApi.capabilities()).recycle, {
+      purge: true,
+      empty: true,
+      disabledReason: null,
+    });
+    const currentHistory = (await assetApi.history()).items.find(
+      (item) => item.historyId === png.historyId,
+    );
+    const finalHistory = await assetApi.remove("history", {
+      requestId: randomUUID(),
+      items: [{ historyId: png.historyId, revision: currentHistory.revision }],
+    });
+    const purgeInput = {
+      requestId: randomUUID(),
+      batchIds: [finalHistory.items[0].batchId],
+    };
+    const purged = await assetApi.purge(purgeInput);
+    assert.deepEqual(await assetApi.purge(purgeInput), purged);
+    assert.equal(purged.physicalDeletion, false);
+    await assert.rejects(
+      assetApi.restore({
+        requestId: randomUUID(),
+        batchIds: purgeInput.batchIds,
+      }),
+      (error) => error.status === 409,
+    );
+    const currentFolder = (await assetApi.nodes()).items.find(
+      (item) => item.folderId === folder.folderId,
+    );
+    const frozenTree = await assetApi.remove("personal", {
+      requestId: randomUUID(),
+      items: [
+        {
+          kind: "folder",
+          folderId: folder.folderId,
+          revision: currentFolder.revision,
+        },
+      ],
+    });
+    let emptyInput;
+    const recycleDom = createDomFixture();
+    recycleController = createAssetLibrary({
+      document: recycleDom.document,
+      api: {
+        ...assetApi,
+        emptyRecycle: (input, options) => {
+          emptyInput = structuredClone(input);
+          return assetApi.emptyRecycle(input, options);
+        },
+      },
+    });
+    recycleController.setContext({
+      userId: "fixture-user",
+      sessionId: "fixture-session",
+      mode: "dev",
+    });
+    recycleController.activate(true, "recycle");
+    await loaded(recycleController);
+    assert.equal(
+      recycleDom.document.getElementById("assetEmpty").disabled,
+      false,
+    );
+    await recycleDom.document.getElementById("assetEmpty").click();
+    assert.equal(recycleDom.document.getElementById("assetDialog").open, true);
+    await recycleDom.document.getElementById("assetDialogAccept").click();
+    const acceptanceDeadline = Date.now() + 5000;
+    while (
+      (!recycleController.state.operations.length ||
+        recycleController.state.busy) &&
+      Date.now() < acceptanceDeadline
+    )
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(recycleController.state.operations[0].kind, "recycle-empty");
+    const operation = await assetApi.recycleOperation(
+      recycleController.state.operations[0].id,
+    );
+    assert.equal(operation.totalCount, 1);
+    assert.equal(
+      (await assetApi.emptyRecycle(emptyInput)).operationId,
+      operation.operationId,
+    );
+    const laterHistory = (await assetApi.history()).items[0];
+    const laterDeleted = await assetApi.remove("history", {
+      requestId: randomUUID(),
+      items: [
+        { historyId: laterHistory.historyId, revision: laterHistory.revision },
+      ],
+    });
+    let finalOperation;
+    const deadline = Date.now() + 15000;
+    do {
+      finalOperation = await assetApi.recycleOperation(operation.operationId);
+      if (finalOperation.state === "succeeded") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    assert.equal(finalOperation.state, "succeeded");
+    assert.equal(finalOperation.processedCount, 1);
+    assert.equal(finalOperation.failedCount, 0);
+    assert.deepEqual(
+      (await assetApi.recycle()).items.map((item) => item.batchId),
+      [laterDeleted.items[0].batchId],
+    );
+    assert.equal(
+      (
+        await assetApi.resolve({
+          kind: "personal_library",
+          libraryItemId: independent.items[0].libraryItemId,
+        })
+      ).assetId,
+      png.assetId,
+    );
+    assert.deepEqual(
+      (await assetApi.canvas(imported.canvasId)).document,
+      actualCanvas.document,
+    );
+    assert.deepEqual(
+      [...fixture.media.entries()].map(([key, bytes]) => [
+        key,
+        createHash("sha256").update(bytes).digest("hex"),
+      ]),
+      frozenMedia,
+    );
+    const finalizedTree = (
+      await fixture.pool.query(
+        "SELECT state FROM mio_personal_recycle_batches WHERE id=$1",
+        [frozenTree.items[0].batchId],
+      )
+    ).rows[0];
+    assert.equal(finalizedTree.state, "purged");
     cookie = "";
     await assert.rejects(assetApi.nodes(), (error) => error.status === 401);
   } finally {
+    recycleController?.activate(false);
+    recycleController?.setContext({ mode: "dev", userId: null });
     globalThis.fetch = originalFetch;
     if (proxy && proxy.exitCode === null) {
       const ended = once(proxy, "exit");

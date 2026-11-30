@@ -94,6 +94,11 @@ export const assetApi = {
     query("/api/v1/recycle-bin", input, ["cursor", "limit"], options),
   restore: (input, options) =>
     post("/api/v1/recycle-bin/restores", input, options),
+  purge: (input, options) => post("/api/v1/recycle-bin/purges", input, options),
+  emptyRecycle: (input, options) =>
+    post("/api/v1/recycle-bin/empty", input, options),
+  recycleOperation: (operationId, options) =>
+    requestJson(`/api/v1/operations/${id(operationId)}`, options),
   groups: (input = {}, options) =>
     query(
       "/api/v1/materials/groups",

@@ -645,3 +645,170 @@ test("missing location reports an error and never guesses a same-name replacemen
   assert.equal(controller.state.locatedItemId, null);
   assert.ok(dom.document.getElementById("assetStatus").textContent);
 });
+
+test("recycle purge defaults closed, requires confirmation and retries the same frozen IDs", async () => {
+  const dom = createDomFixture(),
+    inputs = [];
+  let enabled = false,
+    removed = false,
+    attempts = 0;
+  const batch = {
+    batchId: "purge-batch",
+    kind: "file",
+    name: "待清理.png",
+    memberCount: 1,
+  };
+  const api = {
+    capabilities: async () => ({
+      recycle: enabled ? { purge: true, empty: true } : null,
+    }),
+    recycle: async () => ({ items: removed ? [] : [batch], nextCursor: null }),
+    purge: async (input) => {
+      inputs.push(structuredClone(input));
+      removed = true;
+      if (attempts++ === 0) throw new TypeError("lost response");
+      return { items: [batch], physicalDeletion: false };
+    },
+  };
+  const c = createAssetLibrary({ document: dom.document, api });
+  c.setContext({ mode: "dev", userId: "owner" });
+  c.activate(true, "recycle");
+  await tick();
+  assert.equal(dom.document.getElementById("assetEmpty").disabled, true);
+  enabled = true;
+  await c.load();
+  const single = dom.document
+    .getElementById("assetGrid")
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "彻底删除");
+  await single.click();
+  assert.equal(inputs.length, 0);
+  await dom.document.getElementById("assetDialogCancel").click();
+  await tick();
+  assert.equal(inputs.length, 0);
+  await single.click();
+  assert.match(
+    dom.document.getElementById("assetDialogBody").textContent,
+    /不可恢复/,
+  );
+  await dom.document.getElementById("assetDialogAccept").click();
+  await tick();
+  await dom.document.getElementById("assetRetry").click();
+  await tick();
+  assert.equal(inputs.length, 2);
+  assert.deepEqual(inputs[0], inputs[1]);
+  assert.deepEqual(inputs[0].batchIds, [batch.batchId]);
+  assert.equal(c.state.items.length, 0);
+  c.activate(false);
+});
+
+test("empty recycle persists its accepted operation on a lost-response retry and resumes after reload", async () => {
+  const storage = new Map(),
+    before = globalThis.sessionStorage;
+  globalThis.sessionStorage = {
+    setItem: (k, v) => storage.set(k, v),
+    getItem: (k) => storage.get(k) || null,
+  };
+  const dom = createDomFixture(),
+    inputs = [];
+  let accepted = false,
+    attempts = 0;
+  const op = {
+    operationId: "persisted-empty",
+    kind: "recycle-empty",
+    state: "pending",
+    totalCount: 51,
+    processedCount: 0,
+    failedCount: 0,
+    physicalDeletion: false,
+  };
+  const api = {
+    capabilities: async () => ({ recycle: { purge: true, empty: true } }),
+    recycle: async () => ({
+      items: accepted
+        ? []
+        : [{ batchId: "page-one", name: "当前页", kind: "file" }],
+      nextCursor: accepted ? null : "page-two",
+    }),
+    emptyRecycle: async (input) => {
+      inputs.push(structuredClone(input));
+      accepted = true;
+      if (attempts++ === 0) throw new TypeError("lost acceptance");
+      return op;
+    },
+    recycleOperation: async (id) => {
+      assert.equal(id, op.operationId);
+      return { ...op, state: "succeeded", processedCount: 51 };
+    },
+  };
+  const c = createAssetLibrary({ document: dom.document, api });
+  let reopened;
+  try {
+    c.setContext({ mode: "dev", userId: "owner", sessionId: "one" });
+    c.activate(true, "recycle");
+    await tick();
+    await dom.document.getElementById("assetEmpty").click();
+    assert.match(
+      dom.document.getElementById("assetDialogBody").textContent,
+      /尚未加载/,
+    );
+    await dom.document.getElementById("assetDialogAccept").click();
+    await tick();
+    await dom.document.getElementById("assetRetry").click();
+    await tick();
+    assert.deepEqual(inputs[0], inputs[1]);
+    assert.deepEqual(Object.keys(inputs[0]), ["requestId"]);
+    assert.equal(c.state.operations[0].id, op.operationId);
+    const serialized = [...storage.values()].join("");
+    assert.ok(!serialized.includes("downloadUrl"));
+    c.activate(false);
+    const nextDom = createDomFixture();
+    reopened = createAssetLibrary({ document: nextDom.document, api });
+    reopened.setContext({ mode: "dev", userId: "owner", sessionId: "two" });
+    reopened.activate(true, "recycle");
+    await tick();
+    assert.equal(reopened.state.operations[0].id, op.operationId);
+    await nextDom.document
+      .getElementById("assetOperations")
+      .querySelectorAll("button")[0]
+      .click();
+    await tick();
+    assert.equal(reopened.state.operations[0].state, "succeeded");
+    assert.match(
+      nextDom.document.getElementById("assetOperations").textContent,
+      /51 \/ 51/,
+    );
+    reopened.setContext({ mode: "dev", userId: "other", sessionId: "three" });
+    assert.equal(reopened.state.operations.length, 0);
+  } finally {
+    c.activate(false);
+    reopened?.activate(false);
+    globalThis.sessionStorage = before;
+  }
+});
+
+test("a same-account session change cancels a pending irreversible confirmation", async () => {
+  const dom = createDomFixture();
+  let called = false;
+  const api = {
+    capabilities: async () => ({ recycle: { empty: true, purge: true } }),
+    recycle: async () => ({
+      items: [{ batchId: "one", kind: "file", name: "file" }],
+      nextCursor: null,
+    }),
+    emptyRecycle: async () => {
+      called = true;
+    },
+  };
+  const c = createAssetLibrary({ document: dom.document, api });
+  c.setContext({ mode: "dev", userId: "owner", sessionId: "one" });
+  c.activate(true, "recycle");
+  await tick();
+  await dom.document.getElementById("assetEmpty").click();
+  assert.equal(dom.document.getElementById("assetDialog").open, true);
+  c.setContext({ mode: "dev", userId: "owner", sessionId: "two" });
+  await tick();
+  assert.equal(dom.document.getElementById("assetDialog").open, false);
+  assert.equal(called, false);
+  c.activate(false);
+});

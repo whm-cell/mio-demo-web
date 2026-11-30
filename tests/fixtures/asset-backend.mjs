@@ -19,6 +19,7 @@ const load = (path) => import(new URL(path, backend));
 export async function createAssetBackend({
   deletionsEnabled = false,
   videoEnabled = false,
+  recycleEnabled = false,
 } = {}) {
   let regressionUrl = process.env.MIO_TEST_DATABASE_URL;
   if (!regressionUrl)
@@ -155,6 +156,13 @@ export async function createAssetBackend({
         return handlers.personal(req, res);
       if (url.pathname.startsWith("/api/v1/downloads/"))
         return handlers.downloads(req, res);
+      if (
+        ["/api/v1/recycle-bin/purges", "/api/v1/recycle-bin/empty"].includes(
+          url.pathname,
+        ) ||
+        url.pathname.startsWith("/api/v1/operations/")
+      )
+        return handlers.lifecycle(req, res);
       if (url.pathname.startsWith("/api/v1/recycle-bin"))
         return handlers.recycle(req, res);
       if (
@@ -221,7 +229,15 @@ export async function createAssetBackend({
       await load("src/canvas/store.ts")
     ).createCanvasProjects(database.url, secret, objects);
     resources.push(canvas);
+    const lifecycle = await (
+      await load("src/asset-library/recycle-lifecycle.ts")
+    ).createRecycleLifecycle(database.url, true, recycleEnabled);
+    resources.push(lifecycle);
+    if (recycleEnabled) lifecycle.start();
     handlers = {
+      lifecycle: (
+        await load("src/asset-library/recycle-lifecycle-http.ts")
+      ).createRecycleLifecycleHandler(lifecycle, identity, [origin]),
       deletions: (
         await load("src/asset-library/deletion-http.ts")
       ).createLibraryDeletionHandler(
@@ -230,6 +246,7 @@ export async function createAssetBackend({
         identity,
         [origin],
         deletionsEnabled,
+        recycleEnabled,
       ),
       history: (await load("src/asset-library/http.ts")).createHistoryHandler(
         history,
@@ -330,6 +347,7 @@ if (
 ) {
   const fixture = await createAssetBackend({
     deletionsEnabled: process.argv.includes("--enable-deletions"),
+    recycleEnabled: process.argv.includes("--enable-recycle"),
     videoEnabled: process.argv.includes("--video-inputs"),
   });
   console.log(
